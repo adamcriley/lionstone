@@ -19,6 +19,7 @@
   var DEFAULT_CONFIG = { token: '', owner: 'adamcriley', repo: 'training-logs', branch: 'main', rest: 90 };
   var DAYS = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
   var RECENT_FILES = 8;
+  var APP_VERSION = 5; // keep in step with ?v= in index.html and CACHE in sw.js
 
   var app = document.getElementById('app');
   var restEl = document.getElementById('rest');
@@ -349,6 +350,9 @@
       '<div class="row-buttons"><button class="primary" data-action="save-config">Save &amp; connect</button>' +
       (state.config && state.config.token ? '<button data-action="home">Cancel</button>' : '') + '</div>' +
       (state.message ? '<div class="msg ' + (state.messageGood ? 'good' : 'err') + '">' + esc(state.message) + '</div>' : '') +
+      '<div class="note" style="margin-top:32px;border-top:1px solid #2c271c;padding-top:16px">App version ' + APP_VERSION +
+      '. Reload to pick up the newest version (your settings and any workout in progress are kept).</div>' +
+      '<div class="row-buttons"><button data-action="reload">Reload app</button></div>' +
       '</div>';
   }
 
@@ -510,6 +514,8 @@
       if (state.restEnd) { state.restEnd += (+el.getAttribute('data-sec')) * 1000; state.beeped = false; tick(); }
     } else if (action === 'rest-skip') {
       stopRest();
+    } else if (action === 'reload') {
+      reloadApp();
     } else if (action === 'email') {
       emailCopy();
     }
@@ -552,6 +558,14 @@
       state.screen = 'setup';
       render();
     }
+  }
+
+  // Drop the offline copy of the app files and load fresh ones. localStorage (token, workouts) is untouched.
+  function reloadApp() {
+    var go = function () { window.location.reload(true); };
+    if (window.caches && caches.keys) {
+      caches.keys().then(function (keys) { return Promise.all(keys.map(function (k) { return caches.delete(k); })); }).then(go, go);
+    } else go();
   }
 
   function emailCopy() {
