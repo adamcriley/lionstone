@@ -6,6 +6,8 @@ Lifting tracker for the Lionstone gym iPad. Live at
 - Built for an original iPad Air on iOS 12 (Safari 12): plain HTML, CSS and ES2017 JavaScript, no build step.
 - Reads routines and recent workouts from the private `training-logs` repo and saves each
   finished workout there as `lifting/YYYY-MM-DD.json`.
+- **Progress** mode (tab in the header, or open `/#progress`; phones open it by default) reads
+  `summary/lifts.csv` and charts trends, weekly volume and full workout history.
 - Works offline: the app is cached, the workout in progress is saved on every tap, and finished
   workouts wait in a queue until GitHub is reachable.
 - The GitHub token is entered on the iPad and kept only in its local storage. This repo holds no
@@ -15,7 +17,8 @@ Lifting tracker for the Lionstone gym iPad. Live at
 
 ```
 index.html   page shell, home-screen icon tags
-app.js       everything: screens, rest timer, GitHub sync, offline queue
+app.js       Train mode: screens, rest timer, GitHub sync, offline queue
+progress.js  Progress mode: stats, main lifts, exercise trends, weekly volume, history (plain SVG charts)
 style.css    dark and gold theme sized for a 9.7" iPad
 sw.js        service worker that caches the app for offline use
 img/         badge logo and icons

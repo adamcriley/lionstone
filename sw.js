@@ -1,7 +1,7 @@
 /* Keeps the app shell available offline. Network first, so updates
    pushed to GitHub show up the next time the iPad is online. */
-var CACHE = 'lionstone-v1';
-var SHELL = ['./', 'index.html', 'app.js?v=1', 'style.css?v=1', 'img/logo-240.png', 'img/icon-180.png', 'img/favicon-32.png'];
+var CACHE = 'lionstone-v2';
+var SHELL = ['./', 'index.html', 'app.js?v=2', 'progress.js?v=2', 'style.css?v=2', 'img/logo-240.png', 'img/icon-180.png', 'img/favicon-32.png'];
 
 self.addEventListener('install', function (e) {
   e.waitUntil(caches.open(CACHE).then(function (c) { return c.addAll(SHELL); }).then(function () { return self.skipWaiting(); }));

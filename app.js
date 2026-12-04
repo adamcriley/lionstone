@@ -13,7 +13,8 @@
 
   var KEYS = {
     config: 'ls.config', routines: 'ls.routines', recent: 'ls.recent',
-    current: 'ls.current', outbox: 'ls.outbox', lastSync: 'ls.lastSync', lastDone: 'ls.lastDone'
+    current: 'ls.current', outbox: 'ls.outbox', lastSync: 'ls.lastSync', lastDone: 'ls.lastDone',
+    summary: 'ls.summary'
   };
   var DEFAULT_CONFIG = { token: '', owner: 'adamcriley', repo: 'training-logs', branch: 'main', rest: 90 };
   var DAYS = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
@@ -32,6 +33,7 @@
     outbox: load(KEYS.outbox, []),
     lastSync: load(KEYS.lastSync, null),
     lastDone: load(KEYS.lastDone, null),
+    summary: load(KEYS.summary, null),
     syncing: false,
     message: '',
     restEnd: null,
@@ -128,6 +130,8 @@
         var w = await ghJson('lifting/' + names[i]);
         if (w) recent.push(w);
       }
+      var summaryFile = await gh('GET', 'summary/lifts.csv');
+      if (summaryFile) { state.summary = b64decode(summaryFile.content); save(KEYS.summary, state.summary); }
       state.routines = routines; save(KEYS.routines, routines);
       state.recent = recent; save(KEYS.recent, recent);
       state.lastSync = new Date().toISOString(); save(KEYS.lastSync, state.lastSync);
@@ -310,9 +314,20 @@
 
   /* ---------- screens ---------- */
   function header(sub) {
+    var tab = state.screen === 'progress' ? 'progress' : 'train';
     return '<div class="brand"><img src="img/logo-240.png" alt="">' +
       '<div><h1>Lionstone</h1><div class="sub">' + esc(sub) + '</div></div><div class="spacer"></div>' +
-      '<button class="ghost small" data-action="settings">Settings</button></div>';
+      '<div class="tabs"><button data-action="tab-train" class="' + (tab === 'train' ? 'on' : '') + '">Train</button>' +
+      '<button data-action="tab-progress" class="' + (tab === 'progress' ? 'on' : '') + '">Progress</button></div>' +
+      '<button class="ghost small gear" data-action="settings" aria-label="Settings">\u2699\ufe0e</button></div>';
+  }
+
+  function renderProgress() {
+    var out = '<div class="wrap">' + header('Progress');
+    if (!window.LionProgress) out += '<p class="muted">Progress view failed to load.</p>';
+    else if (!state.summary) out += '<p class="muted">' + (state.syncing ? 'Loading your history\u2026' : 'No history loaded yet. Tap Sync on the Train tab.') + '</p>';
+    else out += '<div id="progress-root" class="progress"></div>';
+    return out + '</div>';
   }
 
   function renderSetup() {
@@ -421,8 +436,11 @@
     if (!state.config || !state.config.token || state.screen === 'setup') html = renderSetup();
     else if (state.screen === 'workout' && state.current) html = renderWorkout();
     else if (state.screen === 'done') html = renderDone();
+    else if (state.screen === 'progress') html = renderProgress();
     else html = renderHome();
     app.innerHTML = html;
+    var pr = document.getElementById('progress-root');
+    if (pr) window.LionProgress.render(pr, state.summary);
   }
 
   /* ---------- events ---------- */
@@ -442,6 +460,10 @@
       startWorkout(name);
     } else if (action === 'resume') {
       state.screen = 'workout'; render();
+    } else if (action === 'tab-progress') {
+      state.screen = 'progress'; setHash('progress'); render(); window.scrollTo(0, 0);
+    } else if (action === 'tab-train') {
+      state.screen = state.current ? 'workout' : 'home'; setHash(''); render(); window.scrollTo(0, 0);
     } else if (action === 'home') {
       state.screen = 'home'; state.message = ''; render();
     } else if (action === 'settings') {
@@ -536,8 +558,15 @@
       '&body=' + encodeURIComponent(lines.join('\n'));
   }
 
+  function setHash(h) {
+    try { history.replaceState(null, '', h ? '#' + h : location.pathname + location.search); } catch (e) { location.hash = h; }
+  }
+
   /* ---------- boot ---------- */
-  if (state.current) state.screen = 'workout';
+  // #progress (or a phone-sized screen) opens the Progress view; a workout in progress wins on the iPad
+  var wantsProgress = location.hash === '#progress' || (window.innerWidth < 700 && location.hash !== '#train');
+  if (state.current && !wantsProgress) state.screen = 'workout';
+  else if (wantsProgress) state.screen = 'progress';
   render();
   if (state.config && state.config.token) refreshData();
   if ('serviceWorker' in navigator) {
