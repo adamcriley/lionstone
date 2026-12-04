@@ -10,7 +10,9 @@
   var DAY = 86400000;
   var C = { mark: '#c19a5b', grid: '#2c271c', axis: '#9b917e', surface: '#17150f', text: '#efe6d4' };
 
-  var ui = { exercise: null, metric: 'top', open: {}, showTable: {}, runMetric: 'pace', runFilter: 'outdoor', hist: 'all', histLimit: 25 };
+  var ui = { exercise: null, metric: 'top', open: {}, showTable: {}, runMetric: 'pace', runKind: 'run', runWhere: 'all',
+    hist: 'all', histLimit: 25, paddleOpen: false };
+  var WALK_PACE = 15; // min/mi, same threshold as scripts/build_summary.py
 
   /* ---------- data ---------- */
   function parseCsv(text) {
@@ -60,12 +62,22 @@
   function numOr(v) { return v === '' || v === undefined ? null : parseFloat(v); }
   function parseRuns(rows) {
     return rows.map(function (x) {
-      return { date: x.date, start: x.start, type: x.type, name: x.name, mi: numOr(x.distance_mi) || 0, moving: numOr(x.moving_min) || 0,
+      var pace = numOr(x.pace_min_per_mi);
+      return { kind: x.kind || (pace !== null && pace >= WALK_PACE ? 'walk' : 'run'), date: x.date, start: x.start, type: x.type, name: x.name, mi: numOr(x.distance_mi) || 0, moving: numOr(x.moving_min) || 0,
         pace: numOr(x.pace_min_per_mi), hr: numOr(x.avg_hr), maxHr: numOr(x.max_hr), cad: numOr(x.cadence_spm),
         elev: numOr(x.elev_gain_ft), load: numOr(x.training_load), te: numOr(x.aerobic_te), label: x.te_label,
         zones: [x.z1_min, x.z2_min, x.z3_min, x.z4_min, x.z5_min].map(function (z) { return numOr(z) || 0; }) };
     }).sort(function (a, b) { return a.start < b.start ? -1 : 1; });
   }
+  function parsePaddles(rows) {
+    return rows.map(function (x) {
+      return { date: x.date, start: x.start, type: x.type, name: x.name, mi: numOr(x.distance_mi) || 0, minutes: numOr(x.duration_min) || 0,
+        mph: numOr(x.speed_mph), hr: numOr(x.avg_hr), maxHr: numOr(x.max_hr), load: numOr(x.training_load), te: numOr(x.aerobic_te),
+        cal: numOr(x.calories) };
+    }).sort(function (a, b) { return a.start < b.start ? -1 : 1; });
+  }
+  function paddleLine(k) { return k.mi.toFixed(1) + ' mi \u00b7 ' + fmtMin(k.minutes) + (k.mph ? ' \u00b7 ' + k.mph.toFixed(1) + ' mph' : ''); }
+  function onlyRuns(list) { return list.filter(function (r) { return r.kind === 'run'; }); }
   function runLine(r) {
     return r.mi.toFixed(1) + ' mi \u00b7 ' + fmtPace(r.pace) + '/mi' + (r.hr ? ' \u00b7 ' + r.hr + ' bpm' : '');
   }
@@ -225,13 +237,14 @@
     var win = function (list, from, to) { return list.filter(function (x) { var a = age(x.date); return a >= from * DAY && a < to * DAY; }); };
     var pct = function (now, before) { if (!before) return ''; var d = Math.round((now - before) / before * 100); return (d >= 0 ? '+' : '−') + Math.abs(d) + '% vs prior 30 days'; };
     var l30 = win(m.sessions, 0, 30), lp = win(m.sessions, 30, 60);
-    var r30 = win(m.runs, 0, 30), rp = win(m.runs, 30, 60);
+    var r30 = win(onlyRuns(m.runs), 0, 30), rp = win(onlyRuns(m.runs), 30, 60);
+    var w30 = win(m.runs, 0, 30).filter(function (r) { return r.kind === 'walk'; });
     var vol = function (l) { return l.reduce(function (a, s) { return a + s.volume; }, 0); };
     var mi = function (l) { return l.reduce(function (a, x) { return a + x.mi; }, 0); };
     var t = [
       ['Lifts, last 30 days', l30.length, lp.length + ' the 30 days before'],
       ['Lifting volume, last 30 days', compact(vol(l30)) + ' lbs', pct(vol(l30), vol(lp))],
-      ['Runs, last 30 days', r30.length, rp.length + ' the 30 days before'],
+      ['Runs, last 30 days', r30.length, rp.length + ' the 30 days before' + (w30.length ? ' \u00b7 plus ' + w30.length + ' walk' + (w30.length === 1 ? '' : 's') : '')],
       ['Miles, last 30 days', mi(r30).toFixed(1), pct(mi(r30), mi(rp))]
     ];
     return '<div class="ptiles">' + t.map(function (x) {
@@ -244,18 +257,24 @@
     var byDay = {};
     var add = function (iso, kind, text, tip) { (byDay[iso] = byDay[iso] || []).push({ kind: kind, text: text, tip: tip }); };
     m.sessions.forEach(function (s) { add(s.date, 'lift', s.title.slice(0, 3), s.title + ' lift · ' + s.sets + ' sets · ' + fmt(s.volume) + ' lbs'); });
-    m.runs.forEach(function (r) { add(r.date, 'run', r.mi.toFixed(1), (r.name || 'Run') + '\n' + runLine(r)); });
+    m.runs.forEach(function (r) { add(r.date, r.kind, r.mi.toFixed(1), (r.name || 'Run') + (r.kind === 'walk' ? ' (walk)' : '') + '\n' + runLine(r)); });
+    (m.paddles || []).forEach(function (k) { add(k.date, 'paddle', 'Kayak', (k.name || 'Kayaking') + '\n' + paddleLine(k)); });
     var today = todayIso(), start = addDays(mondayOf(today), -7 * 7), weeks = [];
     for (var w = 0; w < 8; w++) {
-      var days = [], wkMi = 0, wkLifts = 0;
+      var days = [], wkMi = 0, wkLifts = 0, wkWalk = 0, wkPaddle = 0;
       for (var d = 0; d < 7; d++) {
         var t = new Date(addDays(start, w * 7 + d));
         var iso = t.getFullYear() + '-' + (t.getMonth() < 9 ? '0' : '') + (t.getMonth() + 1) + '-' + (t.getDate() < 10 ? '0' : '') + t.getDate();
         var items = byDay[iso] || [];
-        items.forEach(function (it) { if (it.kind === 'run') wkMi += parseFloat(it.text); else wkLifts++; });
+        items.forEach(function (it) {
+          if (it.kind === 'run') wkMi += parseFloat(it.text);
+          else if (it.kind === 'walk') wkWalk += parseFloat(it.text);
+          else if (it.kind === 'paddle') wkPaddle++;
+          else wkLifts++;
+        });
         days.push({ iso: iso, d: t.getDate(), items: items, future: iso > today, today: iso === today });
       }
-      weeks.push({ days: days, mi: wkMi, lifts: wkLifts });
+      weeks.push({ days: days, mi: wkMi, lifts: wkLifts, walk: wkWalk, paddle: wkPaddle });
     }
     var head = ['M', 'T', 'W', 'T', 'F', 'S', 'S'].map(function (x) { return '<div class="cal-h">' + x + '</div>'; }).join('') + '<div class="cal-h">Week</div>';
     var body = weeks.map(function (wk) {
@@ -263,11 +282,14 @@
         var tip = dd.items.map(function (it) { return it.tip; }).join('\n\n');
         return '<div class="cal-d' + (dd.today ? ' today' : '') + (dd.future ? ' future' : '') + '"' + (tip ? ' data-tip="' + esc(prettyDate(dd.iso) + '\n' + tip) + '"' : '') + '>' +
           '<div class="cal-n">' + dd.d + '</div>' + dd.items.map(function (it) {
-            return '<div class="cal-' + it.kind + '">' + (it.kind === 'run' ? esc(it.text) + '<span> mi</span>' : esc(it.text)) + '</div>';
+            return '<div class="cal-' + it.kind + '">' + (it.kind === 'run' ? esc(it.text) + '<span> mi</span>' :
+              it.kind === 'walk' ? esc(it.text) + '<span> walk</span>' : esc(it.text)) + '</div>';
           }).join('') + '</div>';
-      }).join('') + '<div class="cal-w"><div>' + wk.mi.toFixed(1) + ' mi</div><div class="muted">' + wk.lifts + ' lift' + (wk.lifts === 1 ? '' : 's') + '</div></div>';
+      }).join('') + '<div class="cal-w"><div>' + wk.mi.toFixed(1) + ' mi</div><div class="muted">' + wk.lifts + ' lift' + (wk.lifts === 1 ? '' : 's') + '</div>' +
+        (wk.walk ? '<div class="muted">' + wk.walk.toFixed(1) + ' walked</div>' : '') +
+        (wk.paddle ? '<div class="muted">' + wk.paddle + ' kayak</div>' : '') + '</div>';
     }).join('');
-    return '<section class="psec"><h3>Training calendar</h3><div class="psub">Last 8 weeks. Gold squares are lifts, numbers are miles run.</div>' +
+    return '<section class="psec"><h3>Training calendar</h3><div class="psub">Last 8 weeks. Gold labels are lifts; bold numbers are miles run; gray numbers are walks.</div>' +
       '<div class="cal">' + head + body + '</div></section>';
   }
 
@@ -278,51 +300,88 @@
     if (m.runs.length) firsts.push(m.runs[0].date);
     var start = mondayOf(firsts.sort()[0]), end = mondayOf(todayIso());
     var weeks = [];
-    for (var w = start; w <= end + DAY; w = addDays(w, 7)) weeks.push({ t: w, volume: 0, n: 0, mi: 0, runs: 0 });
+    for (var w = start; w <= end + DAY; w = addDays(w, 7)) weeks.push({ t: w, volume: 0, n: 0, mi: 0, runs: 0, walkMi: 0, walks: 0 });
     weeks = weeks.slice(chartW() < 600 ? -16 : -30);
     var find = function (iso) { var t = mondayOf(iso); return weeks.filter(function (wk) { return Math.abs(wk.t - t) < DAY; })[0]; };
     m.sessions.forEach(function (s) { var wk = find(s.date); if (wk) { wk.volume += s.volume; wk.n++; } });
-    m.runs.forEach(function (r) { var wk = find(r.date); if (wk) { wk.mi += r.mi; wk.runs++; } });
+    m.runs.forEach(function (r) {
+      var wk = find(r.date);
+      if (!wk) return;
+      if (r.kind === 'walk') { wk.walkMi += r.mi; wk.walks++; } else { wk.mi += r.mi; wk.runs++; }
+    });
     var label = function (wk) { var d = new Date(wk.t); return MONTHS[d.getMonth()] + ' ' + d.getDate(); };
-    var miles = weeks.map(function (wk) { return { label: label(wk), value: wk.mi, tip: 'Week of ' + label(wk) + '\n' + wk.runs + ' run' + (wk.runs === 1 ? '' : 's') + '\n' + wk.mi.toFixed(1) + ' miles' }; });
+    var miles = weeks.map(function (wk) { return { label: label(wk), value: wk.mi, tip: 'Week of ' + label(wk) + '\n' + wk.runs + ' run' + (wk.runs === 1 ? '' : 's') + '\n' + wk.mi.toFixed(1) + ' miles' +
+      (wk.walks ? '\nplus ' + wk.walkMi.toFixed(1) + ' mi walked' : '') }; });
     var vol = weeks.map(function (wk) { return { label: label(wk), value: wk.volume, tip: 'Week of ' + label(wk) + '\n' + wk.n + ' lift' + (wk.n === 1 ? '' : 's') + '\n' + fmt(wk.volume) + ' lbs' }; });
-    var table = '<table class="ptable"><tr><th>Week of</th><th>Runs</th><th>Miles</th><th>Lifts</th><th>Volume (lbs)</th></tr>' +
+    var table = '<table class="ptable"><tr><th>Week of</th><th>Runs</th><th>Miles run</th><th>Miles walked</th><th>Lifts</th><th>Volume (lbs)</th></tr>' +
       weeks.slice().reverse().map(function (wk) {
-        return '<tr><td>' + label(wk) + '</td><td>' + wk.runs + '</td><td>' + wk.mi.toFixed(1) + '</td><td>' + wk.n + '</td><td>' + fmt(wk.volume) + '</td></tr>';
+        return '<tr><td>' + label(wk) + '</td><td>' + wk.runs + '</td><td>' + wk.mi.toFixed(1) + '</td><td>' + wk.walkMi.toFixed(1) + '</td><td>' + wk.n + '</td><td>' + fmt(wk.volume) + '</td></tr>';
       }).join('') + '</table>';
     return section('weekly', 'Weekly training', 'Last ' + weeks.length + ' weeks, same weeks in both charts',
-      '<div class="pchart-label">Miles run</div>' + columnChart(miles, { aria: 'Weekly miles run', dec: true }) +
+      '<div class="pchart-label">Miles run (walks not included)</div>' + columnChart(miles, { aria: 'Weekly miles run', dec: true }) +
       '<div class="pchart-label">Lifting volume (lbs)</div>' + columnChart(vol, { aria: 'Weekly lifting volume' }), table);
   }
 
   function runTrend(m) {
     if (!m.runs.length) return '';
-    var filters = [['outdoor', 'Outdoor'], ['treadmill', 'Treadmill'], ['all', 'All runs']];
+    var kinds = [['run', 'Runs'], ['walk', 'Walks'], ['all', 'Both']];
+    var wheres = [['all', 'Anywhere'], ['outdoor', 'Outdoor'], ['treadmill', 'Treadmill']];
     var metrics = [['pace', 'Pace'], ['hr', 'Heart rate'], ['mi', 'Distance'], ['cad', 'Cadence']];
     var list = m.runs.filter(function (r) {
-      return ui.runFilter === 'all' || (ui.runFilter === 'treadmill' ? r.type === 'treadmill' : r.type !== 'treadmill');
+      return (ui.runKind === 'all' || r.kind === ui.runKind) &&
+        (ui.runWhere === 'all' || (ui.runWhere === 'treadmill' ? r.type === 'treadmill' : r.type !== 'treadmill'));
     }).filter(function (r) { return r[ui.runMetric] !== null && r[ui.runMetric] !== undefined; });
     var M = ui.runMetric;
     var subs = { pace: 'Average pace per run, moving time (higher on the chart = faster)', hr: 'Average heart rate per run (bpm)',
       mi: 'Distance per run (miles)', cad: 'Average cadence per run (steps per minute)' };
     var fmtV = M === 'pace' ? fmtPace : M === 'mi' ? function (v) { return v.toFixed(1); } : function (v) { return fmt(v); };
     var pts = list.map(function (r) {
-      return { date: r.date, value: r[M], tip: prettyDate(r.date, true) + ' · ' + (r.name || 'Run') + '\n' + runLine(r) + (r.cad ? '\n' + r.cad + ' spm' : '') };
+      return { date: r.date, value: r[M], tip: prettyDate(r.date, true) + ' \u00b7 ' + (r.name || 'Run') + (r.kind === 'walk' ? ' (walk)' : '') + '\n' + runLine(r) + (r.cad ? '\n' + r.cad + ' spm' : '') };
     });
     var controls = '<div class="pcontrols"><div class="seg">' + metrics.map(function (o) {
       return '<button data-pa="runMetric" data-v="' + o[0] + '" class="' + (M === o[0] ? 'on' : '') + '">' + o[1] + '</button>';
-    }).join('') + '</div><div class="seg">' + filters.map(function (o) {
-      return '<button data-pa="runFilter" data-v="' + o[0] + '" class="' + (ui.runFilter === o[0] ? 'on' : '') + '">' + o[1] + '</button>';
+    }).join('') + '</div><div class="seg">' + kinds.map(function (o) {
+      return '<button data-pa="runKind" data-v="' + o[0] + '" class="' + (ui.runKind === o[0] ? 'on' : '') + '">' + o[1] + '</button>';
+    }).join('') + '</div><div class="seg">' + wheres.map(function (o) {
+      return '<button data-pa="runWhere" data-v="' + o[0] + '" class="' + (ui.runWhere === o[0] ? 'on' : '') + '">' + o[1] + '</button>';
     }).join('') + '</div></div>';
-    var chart = pts.length < 2 ? '<p class="muted small">Not enough runs for this view yet.</p>' :
+    var chart = pts.length < 2 ? '<p class="muted small">Not enough ' + (ui.runKind === 'walk' ? 'walks' : 'runs') + ' for this view yet.</p>' :
       lineChart(pts, { aria: 'Running ' + subs[M], invert: M === 'pace', zero: M === 'mi', fmt: M === 'pace' ? fmtPace : null,
         endLabel: fmtV });
-    var table = '<table class="ptable"><tr><th>Date</th><th>Run</th><th>Miles</th><th>Pace</th><th>HR</th><th>Cadence</th></tr>' +
+    var table = '<table class="ptable"><tr><th>Date</th><th>Activity</th><th>Miles</th><th>Pace</th><th>HR</th><th>Cadence</th></tr>' +
       list.slice().reverse().map(function (r) {
-        return '<tr><td>' + prettyDate(r.date, true) + '</td><td>' + esc(r.name || '') + '</td><td>' + r.mi.toFixed(2) + '</td><td>' + fmtPace(r.pace) +
+        return '<tr><td>' + prettyDate(r.date, true) + '</td><td>' + esc(r.name || '') + (r.kind === 'walk' ? ' (walk)' : '') + '</td><td>' + r.mi.toFixed(2) + '</td><td>' + fmtPace(r.pace) +
           '</td><td>' + (r.hr || '') + '</td><td>' + (r.cad || '') + '</td></tr>';
       }).join('') + '</table>';
-    return section('runs', 'Running trend', subs[M] + ' · ' + list.length + ' runs', controls + chart, table);
+    var noun = ui.runKind === 'walk' ? 'walks' : ui.runKind === 'all' ? 'runs and walks' : 'runs';
+    return section('runs', 'Running trend', subs[M] + ' \u00b7 ' + list.length + ' ' + noun, controls + chart, table);
+  }
+
+  // Kayaking: full section while in season (a session in the last 45 days), otherwise a one-line summary.
+  function paddling(m) {
+    var list = m.paddles || [];
+    if (!list.length) return '';
+    var last = list[list.length - 1];
+    var year = todayIso().slice(0, 4);
+    var inYear = list.filter(function (k) { return k.date.slice(0, 4) === year; });
+    var yrMi = inYear.reduce(function (a, k) { return a + k.mi; }, 0);
+    var yrMin = inYear.reduce(function (a, k) { return a + k.minutes; }, 0);
+    var inSeason = toDate(todayIso()).getTime() - toDate(last.date).getTime() < 45 * DAY;
+    var summary = inYear.length + ' session' + (inYear.length === 1 ? '' : 's') + ' in ' + year + ' \u00b7 ' + yrMi.toFixed(1) + ' mi \u00b7 ' +
+      fmtMin(yrMin) + ' on the water \u00b7 last ' + prettyDate(last.date);
+    if (!inSeason && !ui.paddleOpen) {
+      return '<section class="psec pcollapsed"><div class="phead"><div><h3>Kayaking</h3><div class="psub" style="margin-bottom:0">' + esc(summary) +
+        '</div></div><button class="ghost small" data-pa="paddle">Show</button></div></section>';
+    }
+    var pts = list.map(function (k) { return { date: k.date, value: k.mi, tip: prettyDate(k.date, true) + ' \u00b7 ' + (k.name || 'Kayaking') + '\n' + paddleLine(k) + (k.hr ? '\n' + k.hr + ' bpm avg' : '') }; });
+    var chart = (pts.length < 2 ? '' : lineChart(pts, { aria: 'Kayak distance per session', zero: true, endLabel: function (v) { return v.toFixed(1); } }));
+    var table = '<table class="ptable"><tr><th>Date</th><th>Where</th><th>Miles</th><th>Time</th><th>Avg speed</th><th>HR</th></tr>' +
+      list.slice().reverse().map(function (k) {
+        return '<tr><td>' + prettyDate(k.date, true) + '</td><td>' + esc(k.name || '') + '</td><td>' + k.mi.toFixed(2) + '</td><td>' + fmtMin(k.minutes) +
+          '</td><td>' + (k.mph ? k.mph.toFixed(1) + ' mph' : '') + '</td><td>' + (k.hr || '') + '</td></tr>';
+      }).join('') + '</table>';
+    var hide = inSeason ? '' : '<button class="ghost small" data-pa="paddle" style="margin-bottom:10px">Hide until kayak season</button>';
+    return section('paddle', 'Kayaking', summary + '. Chart: distance per session (miles).', hide + chart, table);
   }
 
   function trend(m) {
@@ -375,11 +434,12 @@
 
   function history(m) {
     var items = m.sessions.map(function (s) { return { kind: 'lift', key: 'L' + s.key, date: s.date, sortKey: s.date + 'L', s: s }; })
-      .concat(m.runs.map(function (r) { return { kind: 'run', key: 'R' + r.start, date: r.date, sortKey: r.start, r: r }; }))
+      .concat(m.runs.map(function (r) { return { kind: r.kind, key: 'R' + r.start, date: r.date, sortKey: r.start, r: r }; }))
+      .concat((m.paddles || []).map(function (k) { return { kind: 'paddle', key: 'P' + k.start, date: k.date, sortKey: k.start, k: k }; }))
       .filter(function (it) { return ui.hist === 'all' || ui.hist === it.kind; })
       .sort(function (a, b) { return a.sortKey < b.sortKey ? 1 : -1; });
     var shown = items.slice(0, ui.histLimit);
-    var seg = '<div class="seg" style="margin-bottom:10px">' + [['all', 'All'], ['lift', 'Lifts'], ['run', 'Runs']].map(function (o) {
+    var seg = '<div class="seg" style="margin-bottom:10px">' + [['all', 'All'], ['lift', 'Lifts'], ['run', 'Runs'], ['walk', 'Walks']].concat((m.paddles || []).length ? [['paddle', 'Kayak']] : []).map(function (o) {
       return '<button data-pa="hist" data-v="' + o[0] + '" class="' + (ui.hist === o[0] ? 'on' : '') + '">' + o[1] + '</button>';
     }).join('') + '</div>';
     var rows = shown.map(function (it) {
@@ -392,9 +452,17 @@
           return '<div class="hex"><span>' + esc(n) + '</span><span class="muted">' + esc(setsText(e.sets)) +
             (e.sets.every(function (x) { return x.w === null; }) ? ' reps' : e.perHand ? ' (each hand)' : '') + '</span></div>';
         }).join('');
+      } else if (it.kind === 'paddle') {
+        var k = it.k;
+        head = '<span class="htitle"><span class="kind paddle"></span>' + esc(k.name || 'Kayaking') + '</span><span class="hmeta">' + esc(paddleLine(k)) + '</span>';
+        if (open) body = [
+          ['Distance', k.mi.toFixed(2) + ' mi'], ['Time on the water', fmtMin(k.minutes)], ['Average speed', k.mph ? k.mph.toFixed(1) + ' mph' : '\u2014'],
+          ['Heart rate', k.hr ? k.hr + ' avg \u00b7 ' + k.maxHr + ' max' : '\u2014'], ['Training effect', k.te !== null ? k.te.toFixed(1) : '\u2014'],
+          ['Calories', k.cal ? fmt(k.cal) : '\u2014']
+        ].map(function (kv) { return '<div class="hex"><span>' + kv[0] + '</span><span class="muted">' + esc(kv[1]) + '</span></div>'; }).join('');
       } else {
         var r = it.r;
-        head = '<span class="htitle"><span class="kind run"></span>' + esc(r.name || 'Run') + '</span><span class="hmeta">' + esc(runLine(r)) + '</span>';
+        head = '<span class="htitle"><span class="kind ' + it.kind + '"></span>' + esc(r.name || 'Run') + (it.kind === 'walk' ? ' <span class="muted">(walk)</span>' : '') + '</span><span class="hmeta">' + esc(runLine(r)) + '</span>';
         if (open) body = [
           ['Distance', r.mi.toFixed(2) + ' mi'], ['Moving time', fmtMin(r.moving)], ['Pace', fmtPace(r.pace) + ' /mi'],
           ['Heart rate', r.hr ? r.hr + ' avg · ' + r.maxHr + ' max' : '—'], ['Cadence', r.cad ? r.cad + ' spm' : '—'],
@@ -408,7 +476,7 @@
         (open ? '<div class="hbody">' + body + '</div>' : '') + '</div>';
     }).join('');
     var more = items.length > shown.length ? '<button class="ghost small" style="margin-top:10px" data-pa="more">Show ' + Math.min(25, items.length - shown.length) + ' more</button>' : '';
-    return '<section class="psec"><h3>Activity history</h3><div class="psub">' + items.length + ' ' + (ui.hist === 'run' ? 'runs' : ui.hist === 'lift' ? 'lifts' : 'activities') +
+    return '<section class="psec"><h3>Activity history</h3><div class="psub">' + items.length + ' ' + ({ run: 'runs', walk: 'walks', lift: 'lifts', paddle: 'kayak sessions' }[ui.hist] || 'activities') +
       '. Tap one for details.</div>' + seg + rows + more + '</section>';
   }
 
@@ -425,7 +493,7 @@
   function draw() {
     if (!root) return;
     if (!model.sessions.length && !model.runs.length) { root.innerHTML = '<p class="muted">No workouts yet.</p>'; return; }
-    root.innerHTML = tiles(model) + calendar(model) + weekly(model) + runTrend(model) + keyLifts(model) + trend(model) + history(model) +
+    root.innerHTML = tiles(model) + calendar(model) + weekly(model) + runTrend(model) + paddling(model) + keyLifts(model) + trend(model) + history(model) +
       '<div id="ptip" class="ptip hidden"></div>';
   }
 
@@ -437,7 +505,9 @@
       var a = t.getAttribute('data-pa'), v = t.getAttribute('data-v');
       if (a === 'metric') ui.metric = v;
       else if (a === 'runMetric') ui.runMetric = v;
-      else if (a === 'runFilter') ui.runFilter = v;
+      else if (a === 'runKind') ui.runKind = v;
+      else if (a === 'runWhere') ui.runWhere = v;
+      else if (a === 'paddle') ui.paddleOpen = !ui.paddleOpen;
       else if (a === 'hist') { ui.hist = v; ui.histLimit = 25; }
       else if (a === 'more') ui.histLimit += 25;
       else if (a === 'pick') { ui.exercise = v; ui.metric = 'top'; draw(); var tr = root.querySelector('[data-pa=exercise]'); if (tr) tr.scrollIntoView(); return; }
@@ -476,9 +546,10 @@
   }
 
   window.LionProgress = {
-    render: function (container, liftsCsv, runsCsv) {
+    render: function (container, liftsCsv, runsCsv, paddlesCsv) {
       model = buildModel(liftsCsv ? parseCsv(liftsCsv) : []);
       model.runs = runsCsv ? parseRuns(parseCsv(runsCsv)) : [];
+      model.paddles = paddlesCsv ? parsePaddles(parseCsv(paddlesCsv)) : [];
       if (root !== container) { root = container; bind(container); }
       draw();
     },

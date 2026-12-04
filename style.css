@@ -240,3 +240,15 @@ label { display: block; font-size: 15px; color: var(--muted); margin: 18px 0 6px
   .seg button { padding: 8px 10px; font-size: 14px; }
   .htitle { font-size: 15px; }
 }
+
+/* walks + kayak */
+.cal-walk { color: var(--muted); font-weight: 600; margin-top: 2px; }
+.cal-walk span { font-weight: 400; font-size: 11px; }
+.cal-paddle { display: inline-block; border: 1px solid var(--gold); color: var(--text); font-size: 11px; border-radius: 4px; padding: 0 4px; margin-top: 3px; }
+.kind.walk { width: 8px; height: 8px; border-radius: 50%; background: var(--muted); margin-left: 1px; margin-right: 9px; }
+.kind.paddle { width: 9px; height: 9px; background: transparent; border: 2px solid var(--gold); -webkit-transform: rotate(45deg); transform: rotate(45deg); }
+.pcollapsed { padding-top: 14px; padding-bottom: 14px; }
+@media (max-width: 600px) {
+  .cal-walk span { display: none; }
+  .cal-paddle { font-size: 9px; padding: 0 2px; }
+}

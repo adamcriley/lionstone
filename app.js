@@ -14,7 +14,7 @@
   var KEYS = {
     config: 'ls.config', routines: 'ls.routines', recent: 'ls.recent',
     current: 'ls.current', outbox: 'ls.outbox', lastSync: 'ls.lastSync', lastDone: 'ls.lastDone',
-    summary: 'ls.summary', runs: 'ls.runs'
+    summary: 'ls.summary', runs: 'ls.runs', paddles: 'ls.paddles'
   };
   var DEFAULT_CONFIG = { token: '', owner: 'adamcriley', repo: 'training-logs', branch: 'main', rest: 90 };
   var DAYS = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
@@ -35,6 +35,7 @@
     lastDone: load(KEYS.lastDone, null),
     summary: load(KEYS.summary, null),
     runs: load(KEYS.runs, null),
+    paddles: load(KEYS.paddles, null),
     syncing: false,
     message: '',
     restEnd: null,
@@ -135,6 +136,8 @@
       if (summaryFile) { state.summary = b64decode(summaryFile.content); save(KEYS.summary, state.summary); }
       var runsFile = await gh('GET', 'summary/runs.csv');
       if (runsFile) { state.runs = b64decode(runsFile.content); save(KEYS.runs, state.runs); }
+      var paddleFile = await gh('GET', 'summary/paddling.csv');
+      if (paddleFile) { state.paddles = b64decode(paddleFile.content); save(KEYS.paddles, state.paddles); }
       state.routines = routines; save(KEYS.routines, routines);
       state.recent = recent; save(KEYS.recent, recent);
       state.lastSync = new Date().toISOString(); save(KEYS.lastSync, state.lastSync);
@@ -443,7 +446,7 @@
     else html = renderHome();
     app.innerHTML = html;
     var pr = document.getElementById('progress-root');
-    if (pr) window.LionProgress.render(pr, state.summary, state.runs);
+    if (pr) window.LionProgress.render(pr, state.summary, state.runs, state.paddles);
   }
 
   /* ---------- events ---------- */
