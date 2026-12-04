@@ -1,0 +1,31 @@
+# Lionstone
+
+Lifting tracker for the Lionstone gym iPad. Live at
+**https://adamcriley.github.io/lionstone/**.
+
+- Built for an original iPad Air on iOS 12 (Safari 12): plain HTML, CSS and ES2017 JavaScript, no build step.
+- Reads routines and recent workouts from the private `training-logs` repo and saves each
+  finished workout there as `lifting/YYYY-MM-DD.json`.
+- Works offline: the app is cached, the workout in progress is saved on every tap, and finished
+  workouts wait in a queue until GitHub is reachable.
+- The GitHub token is entered on the iPad and kept only in its local storage. This repo holds no
+  data and no secrets.
+
+## Files
+
+```
+index.html   page shell, home-screen icon tags
+app.js       everything: screens, rest timer, GitHub sync, offline queue
+style.css    dark and gold theme sized for a 9.7" iPad
+sw.js        service worker that caches the app for offline use
+img/         badge logo and icons
+```
+
+## Changing the routines
+
+Routines live in `training-logs/app/routines.json` (built by `scripts/build_routines.py` there),
+not in this repo. Change them there and tap **Sync now** on the iPad.
+
+## Shipping a change
+
+Bump the `?v=` numbers in `index.html` and `CACHE` in `sw.js` so the iPad picks up the new files.

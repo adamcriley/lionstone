@@ -1,0 +1,548 @@
+/* Lionstone lifting tracker.
+ *
+ * Runs on an iPad stuck on iOS 12, so this file sticks to ES2017:
+ * no optional chaining, no ?? , no object spread, no Array.flat.
+ *
+ * Data lives in a private GitHub repo (default adamcriley/training-logs):
+ *   reads   app/routines.json and the newest lifting/*.json files
+ *   writes  lifting/YYYY-MM-DD.json when a workout is finished
+ * Everything is mirrored in localStorage so the app works with no signal.
+ */
+(function () {
+  'use strict';
+
+  var KEYS = {
+    config: 'ls.config', routines: 'ls.routines', recent: 'ls.recent',
+    current: 'ls.current', outbox: 'ls.outbox', lastSync: 'ls.lastSync', lastDone: 'ls.lastDone'
+  };
+  var DEFAULT_CONFIG = { token: '', owner: 'adamcriley', repo: 'training-logs', branch: 'main', rest: 90 };
+  var DAYS = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
+  var RECENT_FILES = 8;
+
+  var app = document.getElementById('app');
+  var restEl = document.getElementById('rest');
+  var restTimeEl = document.getElementById('rest-time');
+
+  var state = {
+    screen: 'home',
+    config: load(KEYS.config, null),
+    routines: load(KEYS.routines, null),
+    recent: load(KEYS.recent, []),
+    current: load(KEYS.current, null),
+    outbox: load(KEYS.outbox, []),
+    lastSync: load(KEYS.lastSync, null),
+    lastDone: load(KEYS.lastDone, null),
+    syncing: false,
+    message: '',
+    restEnd: null,
+    beeped: false
+  };
+
+  /* ---------- storage ---------- */
+  function load(key, fallback) {
+    try {
+      var raw = localStorage.getItem(key);
+      return raw ? JSON.parse(raw) : fallback;
+    } catch (e) { return fallback; }
+  }
+  function save(key, value) {
+    try {
+      if (value === null || value === undefined) localStorage.removeItem(key);
+      else localStorage.setItem(key, JSON.stringify(value));
+    } catch (e) { /* storage full or blocked: keep going in memory */ }
+  }
+
+  /* ---------- helpers ---------- */
+  function esc(s) {
+    return String(s === null || s === undefined ? '' : s)
+      .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+  }
+  function pad(n) { return (n < 10 ? '0' : '') + n; }
+  function localIso(d) {
+    return d.getFullYear() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate()) +
+      'T' + pad(d.getHours()) + ':' + pad(d.getMinutes());
+  }
+  function prettyDate(iso) {
+    if (!iso) return '';
+    var p = iso.slice(0, 10).split('-');
+    var d = new Date(+p[0], +p[1] - 1, +p[2]);
+    return ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'][d.getMonth()] + ' ' + d.getDate();
+  }
+  function fmtNum(n) { return n === null || n === undefined || n === '' ? '' : String(Math.round(n * 10) / 10); }
+  function fmtClock(sec) {
+    sec = Math.max(0, Math.round(sec));
+    var m = Math.floor(sec / 60), s = sec % 60;
+    if (m >= 60) return Math.floor(m / 60) + ':' + pad(m % 60) + ':' + pad(s);
+    return m + ':' + pad(s);
+  }
+  function setText(s) {
+    return s.map(function (x) {
+      return x.weight_lbs === null || x.weight_lbs === undefined ? String(x.reps) : fmtNum(x.weight_lbs) + '×' + x.reps;
+    }).join(', ') + (s.length && s.every(function (x) { return x.weight_lbs === null || x.weight_lbs === undefined; }) ? ' reps' : '');
+  }
+  function weightStep(w) { return w !== null && w < 100 ? 2.5 : 5; }
+
+  /* ---------- GitHub ---------- */
+  function b64decode(str) { return decodeURIComponent(escape(atob(str.replace(/\s/g, '')))); }
+  function b64encode(str) { return btoa(unescape(encodeURIComponent(str))); }
+
+  function gh(method, path, body) {
+    var c = state.config;
+    var url = 'https://api.github.com/repos/' + c.owner + '/' + c.repo + '/contents/' + path;
+    if (method === 'GET') url += '?ref=' + encodeURIComponent(c.branch) + '&t=' + Date.now();
+    var opts = {
+      method: method,
+      headers: { 'Authorization': 'token ' + c.token, 'Accept': 'application/vnd.github.v3+json' }
+    };
+    if (body) {
+      opts.headers['Content-Type'] = 'application/json';
+      opts.body = JSON.stringify(body);
+    }
+    return fetch(url, opts).then(function (res) {
+      if (res.status === 404) return null;
+      if (!res.ok) {
+        return res.text().then(function (t) {
+          var err = new Error('GitHub ' + res.status + ': ' + t.slice(0, 140));
+          err.status = res.status;
+          throw err;
+        });
+      }
+      return res.json();
+    });
+  }
+  function ghJson(path) {
+    return gh('GET', path).then(function (f) { return f ? JSON.parse(b64decode(f.content)) : null; });
+  }
+
+  async function refreshData() {
+    if (!state.config || !state.config.token) return;
+    state.syncing = true; render();
+    try {
+      var routines = await ghJson('app/routines.json');
+      if (!routines) throw new Error('app/routines.json not found in ' + state.config.repo);
+      var listing = (await gh('GET', 'lifting')) || [];
+      var names = listing.filter(function (f) { return /\.json$/.test(f.name); })
+        .map(function (f) { return f.name; }).sort().slice(-RECENT_FILES);
+      var recent = [];
+      for (var i = 0; i < names.length; i++) {
+        var w = await ghJson('lifting/' + names[i]);
+        if (w) recent.push(w);
+      }
+      state.routines = routines; save(KEYS.routines, routines);
+      state.recent = recent; save(KEYS.recent, recent);
+      state.lastSync = new Date().toISOString(); save(KEYS.lastSync, state.lastSync);
+      state.message = '';
+    } catch (e) {
+      state.message = navigator.onLine === false ? 'Offline — using saved routines.' : e.message;
+    }
+    state.syncing = false;
+    await flushOutbox();
+    render();
+  }
+
+  /* Upload queued workouts. A day with two workouts gets -2, -3 ... */
+  var flushing = null;
+  function flushOutbox() {
+    // one upload run at a time; callers share the run in progress
+    if (!flushing) flushing = doFlush().then(function () { flushing = null; }, function () { flushing = null; });
+    return flushing;
+  }
+  async function doFlush() {
+    if (!state.outbox.length || !state.config || !state.config.token) return;
+    var remaining = [];
+    for (var i = 0; i < state.outbox.length; i++) {
+      var w = state.outbox[i];
+      try {
+        await uploadWorkout(w);
+        state.recent.push(w);
+        state.recent = state.recent.slice(-RECENT_FILES);
+        save(KEYS.recent, state.recent);
+      } catch (e) {
+        remaining.push(w);
+        state.message = 'Not uploaded yet: ' + e.message;
+      }
+    }
+    state.outbox = remaining; save(KEYS.outbox, remaining);
+  }
+
+  async function uploadWorkout(w) {
+    var content = b64encode(JSON.stringify(w, null, 2) + '\n');
+    for (var n = 1; n < 10; n++) {
+      var path = 'lifting/' + w.date + (n === 1 ? '' : '-' + n) + '.json';
+      var existing = await gh('GET', path);
+      var body = { message: 'Log ' + w.title + ' workout ' + w.date + ' (iPad)', content: content, branch: state.config.branch };
+      if (!existing) return gh('PUT', path, body);
+      var prior = JSON.parse(b64decode(existing.content));
+      if (prior.id && prior.id === w.id) { body.sha = existing.sha; return gh('PUT', path, body); }
+    }
+    throw new Error('too many workouts on ' + w.date);
+  }
+
+  /* ---------- history ---------- */
+  function lastPerformance(name) {
+    var best = null;
+    var all = state.recent.slice();
+    for (var i = 0; i < all.length; i++) {
+      var ex = all[i].exercises.filter(function (e) { return e.name === name; })[0];
+      if (ex && (!best || all[i].start > best.start)) best = { start: all[i].start, date: all[i].date, sets: ex.sets };
+    }
+    if (!best && state.routines) {
+      state.routines.routines.forEach(function (r) {
+        r.exercises.forEach(function (e) {
+          if (e.name === name && e.last && (!best || e.last.date > best.date)) best = { date: e.last.date, sets: e.last.sets };
+        });
+      });
+    }
+    return best;
+  }
+  function lastRoutineDate(title) {
+    var d = null;
+    state.recent.forEach(function (w) { if (w.title === title && (!d || w.date > d)) d = w.date; });
+    return d;
+  }
+
+  /* ---------- workout ---------- */
+  function startWorkout(name) {
+    var routine = state.routines.routines.filter(function (r) { return r.name === name; })[0];
+    var now = new Date();
+    state.current = {
+      id: now.getTime().toString(36) + Math.random().toString(36).slice(2, 6),
+      title: routine.name,
+      start: localIso(now),
+      startMs: now.getTime(),
+      exercises: routine.exercises.map(function (e) {
+        var last = lastPerformance(e.name);
+        var sets = [];
+        for (var i = 0; i < e.sets; i++) {
+          var lw = null;
+          if (last && last.sets.length) lw = (last.sets[i] || last.sets[last.sets.length - 1]).weight_lbs;
+          sets.push({ weight_lbs: e.bodyweight ? null : lw, reps: e.target_reps, done: false });
+        }
+        return { name: e.name, bodyweight: e.bodyweight, per_hand: !!e.per_hand, target_reps: e.target_reps, last: last, sets: sets };
+      })
+    };
+    persistCurrent();
+    state.screen = 'workout';
+    render();
+    window.scrollTo(0, 0);
+  }
+  function persistCurrent() { save(KEYS.current, state.current); }
+
+  function finishWorkout() {
+    var c = state.current;
+    var end = new Date();
+    var exercises = [];
+    c.exercises.forEach(function (e) {
+      var sets = e.sets.filter(function (s) { return s.done; })
+        .map(function (s) { return { weight_lbs: e.bodyweight ? null : num(s.weight_lbs), reps: num(s.reps) }; });
+      if (sets.length) exercises.push({ name: e.name, per_hand: e.per_hand, notes: null, sets: sets });
+    });
+    var workout = {
+      id: c.id,
+      date: c.start.slice(0, 10),
+      title: c.title,
+      start: c.start,
+      end: localIso(end),
+      duration_min: Math.round((end.getTime() - c.startMs) / 60000),
+      source: 'ipad',
+      exercises: exercises
+    };
+    state.outbox.push(workout); save(KEYS.outbox, state.outbox);
+    state.lastDone = workout; save(KEYS.lastDone, workout);
+    state.current = null; persistCurrent();
+    stopRest();
+    state.screen = 'done';
+    render();
+    flushOutbox().then(render);
+  }
+  function num(v) {
+    if (v === null || v === undefined || v === '') return null;
+    var n = parseFloat(v);
+    return isNaN(n) ? null : n;
+  }
+
+  /* ---------- rest timer ---------- */
+  var audioCtx = null;
+  function unlockAudio() {
+    if (audioCtx) return;
+    var Ctx = window.AudioContext || window.webkitAudioContext;
+    if (!Ctx) return;
+    audioCtx = new Ctx();
+    var buf = audioCtx.createBuffer(1, 1, 22050);
+    var src = audioCtx.createBufferSource();
+    src.buffer = buf; src.connect(audioCtx.destination);
+    if (src.start) src.start(0); else src.noteOn(0);
+  }
+  function beep() {
+    if (!audioCtx) return;
+    [0, 0.25, 0.5].forEach(function (t) {
+      var o = audioCtx.createOscillator(), g = audioCtx.createGain();
+      o.frequency.value = 880; o.connect(g); g.connect(audioCtx.destination);
+      var at = audioCtx.currentTime + t;
+      g.gain.setValueAtTime(0.4, at); g.gain.exponentialRampToValueAtTime(0.001, at + 0.2);
+      o.start(at); o.stop(at + 0.21);
+    });
+  }
+  function startRest() {
+    state.restEnd = Date.now() + (state.config.rest || 90) * 1000;
+    state.beeped = false;
+    restEl.classList.remove('hidden', 'over');
+    tick();
+  }
+  function stopRest() { state.restEnd = null; restEl.classList.add('hidden'); }
+  function tick() {
+    if (state.restEnd) {
+      var left = (state.restEnd - Date.now()) / 1000;
+      if (left <= 0) {
+        restTimeEl.textContent = '+' + fmtClock(-left);
+        restEl.classList.add('over');
+        if (!state.beeped) { state.beeped = true; beep(); }
+        if (left < -60) stopRest();
+      } else {
+        restTimeEl.textContent = fmtClock(left);
+        restEl.classList.remove('over');
+      }
+    }
+    var clock = document.getElementById('clock');
+    if (clock && state.current) clock.textContent = fmtClock((Date.now() - state.current.startMs) / 1000);
+  }
+  setInterval(tick, 250);
+
+  /* ---------- screens ---------- */
+  function header(sub) {
+    return '<div class="brand"><img src="img/logo-240.png" alt="">' +
+      '<div><h1>Lionstone</h1><div class="sub">' + esc(sub) + '</div></div><div class="spacer"></div>' +
+      '<button class="ghost small" data-action="settings">Settings</button></div>';
+  }
+
+  function renderSetup() {
+    var c = state.config || DEFAULT_CONFIG;
+    return '<div class="wrap">' + header('Setup') +
+      '<h2>Connect to your training log</h2>' +
+      '<p class="note">Paste a GitHub fine-grained token that can read and write the contents of your training-logs repo. ' +
+      'It is stored only on this iPad.</p>' +
+      '<label>GitHub token</label><input class="field" id="f-token" type="password" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" value="' + esc(c.token) + '">' +
+      '<label>Owner</label><input class="field" id="f-owner" autocapitalize="off" autocorrect="off" value="' + esc(c.owner) + '">' +
+      '<label>Repository</label><input class="field" id="f-repo" autocapitalize="off" autocorrect="off" value="' + esc(c.repo) + '">' +
+      '<label>Rest timer (seconds)</label><input class="field" id="f-rest" type="number" value="' + esc(c.rest || 90) + '">' +
+      '<div class="row-buttons"><button class="primary" data-action="save-config">Save &amp; connect</button>' +
+      (state.config && state.config.token ? '<button data-action="home">Cancel</button>' : '') + '</div>' +
+      (state.message ? '<div class="msg ' + (state.messageGood ? 'good' : 'err') + '">' + esc(state.message) + '</div>' : '') +
+      '</div>';
+  }
+
+  function renderHome() {
+    var today = DAYS[new Date().getDay()];
+    var out = '<div class="wrap">' + header(today + ', ' + prettyDate(localIso(new Date())));
+    if (state.current) {
+      out += '<button class="routine today" data-action="resume"><div class="grow"><div class="name">Resume ' + esc(state.current.title) +
+        '</div><div class="meta">Started ' + esc(state.current.start.slice(11)) + '</div></div><div class="go">›</div></button>';
+    }
+    if (!state.routines) {
+      out += '<p class="note">' + (state.syncing ? 'Loading your routines…' : 'No routines loaded yet.') + '</p>';
+    } else {
+      state.routines.routines.forEach(function (r) {
+        var last = lastRoutineDate(r.name);
+        out += '<button class="routine' + (r.name === today && !state.current ? ' today' : '') + '" data-action="start" data-name="' + esc(r.name) + '">' +
+          '<div class="grow"><div class="name">' + esc(r.name) + (r.name === today ? '<span class="tag">TODAY</span>' : '') + '</div>' +
+          '<div class="meta">' + r.exercises.length + ' exercises · ' + esc(r.exercises.slice(0, 3).map(function (e) { return e.name.replace(/ \(.*\)/, ''); }).join(', ')) +
+          '…' + (last ? ' · last ' + prettyDate(last) : '') + '</div></div><div class="go">›</div></button>';
+      });
+    }
+    var pending = state.outbox.length;
+    out += '<div class="status"><span class="dot' + (pending || state.message ? ' warn' : '') + '"></span>' +
+      (state.syncing ? 'Syncing with GitHub…' :
+        pending ? pending + ' workout' + (pending > 1 ? 's' : '') + ' waiting to upload' :
+          state.lastSync ? 'Synced ' + prettyDate(localIso(new Date(state.lastSync))) + ' ' + localIso(new Date(state.lastSync)).slice(11) : 'Not synced yet') +
+      (state.message ? '<div class="small muted" style="margin-top:6px">' + esc(state.message) + '</div>' : '') + '</div>' +
+      '<div class="row-buttons"><button data-action="refresh">Sync now</button></div></div>';
+    return out;
+  }
+
+  function renderWorkout() {
+    var c = state.current;
+    var out = '<div class="topbar"><h2>' + esc(c.title) + '</h2><span class="clock" id="clock">' +
+      fmtClock((Date.now() - c.startMs) / 1000) + '</span><div class="grow"></div>' +
+      '<button class="ghost danger" data-action="discard">Discard</button>' +
+      '<button data-action="home">Home</button>' +
+      '<button class="primary" data-action="finish">Finish</button></div><div class="wrap">';
+    c.exercises.forEach(function (e, ei) {
+      var doneCount = e.sets.filter(function (s) { return s.done; }).length;
+      out += '<div class="ex' + (doneCount && doneCount === e.sets.length ? ' done' : '') + '">' +
+        '<div class="ex-head"><h3>' + esc(e.name) + '</h3><span class="count">' + doneCount + '/' + e.sets.length + '</span></div>' +
+        '<div class="last">' + (e.last ? 'Last (' + prettyDate(e.last.date) + '): ' + esc(setText(e.last.sets)) + (e.per_hand ? ' lbs each hand' : '') : 'No history yet') + '</div>';
+      e.sets.forEach(function (s, si) {
+        out += '<div class="set' + (s.done ? ' complete' : '') + '"><div class="num">' + (si + 1) + '</div>';
+        if (e.bodyweight) {
+          out += '<div class="bw">Bodyweight</div>';
+        } else {
+          out += '<div class="stepper"><button data-action="step" data-f="weight_lbs" data-d="-1" data-e="' + ei + '" data-s="' + si + '">−</button>' +
+            '<input type="number" step="any" inputmode="decimal" data-f="weight_lbs" data-e="' + ei + '" data-s="' + si + '" value="' + esc(fmtNum(s.weight_lbs)) + '">' +
+            '<button data-action="step" data-f="weight_lbs" data-d="1" data-e="' + ei + '" data-s="' + si + '">+</button>' +
+            '<span class="unit">' + (e.per_hand ? 'lbs<br>each' : 'lbs') + '</span></div>';
+        }
+        out += '<div class="stepper"><button data-action="step" data-f="reps" data-d="-1" data-e="' + ei + '" data-s="' + si + '">−</button>' +
+          '<input type="number" inputmode="numeric" pattern="[0-9]*" data-f="reps" data-e="' + ei + '" data-s="' + si + '" value="' + esc(s.reps) + '">' +
+          '<button data-action="step" data-f="reps" data-d="1" data-e="' + ei + '" data-s="' + si + '">+</button>' +
+          '<span class="unit">reps</span></div>' +
+          '<button class="check" data-action="toggle" data-e="' + ei + '" data-s="' + si + '">✓</button></div>';
+      });
+      out += '<div class="ex-foot"><button data-action="add-set" data-e="' + ei + '">+ Set</button>' +
+        (e.sets.length > 1 ? '<button class="ghost" data-action="remove-set" data-e="' + ei + '">− Set</button>' : '') + '</div></div>';
+    });
+    out += '<button class="primary" style="width:100%;padding:18px" data-action="finish">Finish workout</button></div>';
+    return out;
+  }
+
+  function renderDone() {
+    var w = state.lastDone;
+    if (!w) { state.screen = 'home'; return renderHome(); }
+    var sets = 0, volume = 0, prs = [];
+    w.exercises.forEach(function (e) {
+      sets += e.sets.length;
+      e.sets.forEach(function (s) { volume += (s.weight_lbs || 0) * (s.reps || 0) * (e.per_hand ? 2 : 1); });
+    });
+    var queued = state.outbox.some(function (o) { return o.id === w.id; });
+    return '<div class="wrap">' + header('Workout saved') +
+      '<h2>' + esc(w.title) + ' · ' + prettyDate(w.date) + '</h2>' +
+      '<div class="stats"><div class="stat"><div class="v">' + w.duration_min + '</div><div class="k">minutes</div></div>' +
+      '<div class="stat"><div class="v">' + sets + '</div><div class="k">sets</div></div>' +
+      '<div class="stat"><div class="v">' + Math.round(volume).toLocaleString() + '</div><div class="k">lbs moved</div></div></div>' +
+      '<div class="status"><span class="dot' + (queued ? ' warn' : '') + '"></span>' +
+      (queued ? 'Saved on this iPad. It will upload to GitHub next time you’re online.' : 'Uploaded to GitHub.') +
+      (state.message && queued ? '<div class="small muted" style="margin-top:6px">' + esc(state.message) + '</div>' : '') + '</div>' +
+      '<div class="row-buttons"><button class="primary" data-action="home">Done</button>' +
+      '<button data-action="email">Email a copy</button>' +
+      (queued ? '<button data-action="retry">Retry upload</button>' : '') + '</div></div>';
+  }
+
+  function render() {
+    var html;
+    if (!state.config || !state.config.token || state.screen === 'setup') html = renderSetup();
+    else if (state.screen === 'workout' && state.current) html = renderWorkout();
+    else if (state.screen === 'done') html = renderDone();
+    else html = renderHome();
+    app.innerHTML = html;
+  }
+
+  /* ---------- events ---------- */
+  function setAt(el) { return state.current.exercises[+el.getAttribute('data-e')].sets[+el.getAttribute('data-s')]; }
+
+  document.addEventListener('click', function (ev) {
+    unlockAudio();
+    var el = ev.target;
+    while (el && el !== document && !el.getAttribute('data-action')) el = el.parentNode;
+    if (!el || el === document) return;
+    var action = el.getAttribute('data-action');
+    var c = state.current;
+
+    if (action === 'start') {
+      var name = el.getAttribute('data-name');
+      if (c && !window.confirm('You have a ' + c.title + ' workout in progress. Start ' + name + ' instead and discard it?')) return;
+      startWorkout(name);
+    } else if (action === 'resume') {
+      state.screen = 'workout'; render();
+    } else if (action === 'home') {
+      state.screen = 'home'; state.message = ''; render();
+    } else if (action === 'settings') {
+      state.screen = 'setup'; state.message = ''; render();
+    } else if (action === 'refresh' || action === 'retry') {
+      refreshData();
+    } else if (action === 'save-config') {
+      saveConfig();
+    } else if (action === 'step') {
+      var s = setAt(el), f = el.getAttribute('data-f'), d = +el.getAttribute('data-d');
+      var cur = num(s[f]);
+      if (f === 'reps') s.reps = Math.max(0, (cur || 0) + d);
+      else s.weight_lbs = Math.max(0, (cur || 0) + d * weightStep(cur));
+      persistCurrent(); render();
+    } else if (action === 'toggle') {
+      var st = setAt(el);
+      st.done = !st.done;
+      persistCurrent(); render();
+      if (st.done) startRest(); else stopRest();
+    } else if (action === 'add-set') {
+      var ex = c.exercises[+el.getAttribute('data-e')];
+      var prev = ex.sets[ex.sets.length - 1];
+      ex.sets.push({ weight_lbs: prev ? prev.weight_lbs : null, reps: prev ? prev.reps : ex.target_reps, done: false });
+      persistCurrent(); render();
+    } else if (action === 'remove-set') {
+      var ex2 = c.exercises[+el.getAttribute('data-e')];
+      if (ex2.sets.length > 1) ex2.sets.pop();
+      persistCurrent(); render();
+    } else if (action === 'finish') {
+      var any = c.exercises.some(function (e) { return e.sets.some(function (x) { return x.done; }); });
+      if (!any) { window.alert('Tick off at least one set before finishing.'); return; }
+      if (window.confirm('Finish and save this workout? Unchecked sets are not saved.')) finishWorkout();
+    } else if (action === 'discard') {
+      if (window.confirm('Discard this workout? Nothing will be saved.')) {
+        state.current = null; persistCurrent(); stopRest(); state.screen = 'home'; render();
+      }
+    } else if (action === 'rest-add') {
+      if (state.restEnd) { state.restEnd += (+el.getAttribute('data-sec')) * 1000; state.beeped = false; tick(); }
+    } else if (action === 'rest-skip') {
+      stopRest();
+    } else if (action === 'email') {
+      emailCopy();
+    }
+  });
+
+  document.addEventListener('change', function (ev) {
+    var t = ev.target;
+    if (!state.current || !t.getAttribute || t.getAttribute('data-f') === null) return;
+    setAt(t)[t.getAttribute('data-f')] = num(t.value);
+    persistCurrent();
+  });
+
+  window.addEventListener('online', function () { flushOutbox().then(render); });
+  document.addEventListener('visibilitychange', function () {
+    if (!document.hidden && state.outbox.length) flushOutbox().then(render);
+  });
+
+  async function saveConfig() {
+    var cfg = {
+      token: document.getElementById('f-token').value.trim(),
+      owner: document.getElementById('f-owner').value.trim(),
+      repo: document.getElementById('f-repo').value.trim(),
+      branch: 'main',
+      rest: parseInt(document.getElementById('f-rest').value, 10) || 90
+    };
+    if (!cfg.token) { state.message = 'Paste your token first.'; state.messageGood = false; render(); return; }
+    var prev = state.config;
+    state.config = cfg;
+    try {
+      var r = await ghJson('app/routines.json');
+      if (!r) throw new Error('Connected, but app/routines.json was not found in ' + cfg.owner + '/' + cfg.repo + '.');
+      save(KEYS.config, cfg);
+      state.messageGood = true; state.message = '';
+      state.screen = 'home';
+      refreshData();
+    } catch (e) {
+      state.config = prev;
+      state.messageGood = false;
+      state.message = e.status === 401 ? 'GitHub rejected that token.' : e.message;
+      state.screen = 'setup';
+      render();
+    }
+  }
+
+  function emailCopy() {
+    var w = state.lastDone;
+    if (!w) return;
+    var lines = [w.title + ' workout, ' + w.date + ' (' + w.duration_min + ' min)', ''];
+    w.exercises.forEach(function (e) { lines.push(e.name + ': ' + setText(e.sets) + (e.per_hand ? ' (lbs each hand)' : '')); });
+    lines.push('', '--- data ---', JSON.stringify(w));
+    window.location.href = 'mailto:?subject=' + encodeURIComponent('Lionstone ' + w.title + ' ' + w.date) +
+      '&body=' + encodeURIComponent(lines.join('\n'));
+  }
+
+  /* ---------- boot ---------- */
+  if (state.current) state.screen = 'workout';
+  render();
+  if (state.config && state.config.token) refreshData();
+  if ('serviceWorker' in navigator) {
+    navigator.serviceWorker.register('sw.js').catch(function () { /* offline cache is a bonus */ });
+  }
+
+  window.__lionstone = state; // handy for debugging
+})();
