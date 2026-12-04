@@ -213,3 +213,30 @@ label { display: block; font-size: 15px; color: var(--muted); margin: 18px 0 6px
   .hex { -webkit-flex-direction: column; flex-direction: column; }
   .hex .muted { text-align: left; }
 }
+
+/* running additions */
+.pchart-label { font-size: 14px; color: var(--text); font-weight: 600; margin: 6px 0 2px; }
+.pchart-label + .chart { margin-bottom: 10px; }
+.kind { display: inline-block; width: 10px; height: 10px; margin-right: 8px; vertical-align: 1px; }
+.kind.lift { background: var(--gold); border-radius: 2px; }
+.kind.run { border: 2px solid var(--gold); border-radius: 50%; width: 10px; height: 10px; }
+.cal { display: -ms-grid; display: grid; grid-template-columns: repeat(7, 1fr) 76px; grid-gap: 4px; }
+.cal-h { font-size: 12px; color: var(--muted); text-align: center; padding-bottom: 2px; }
+.cal-d { background: #0f0e0a; border: 1px solid var(--line); border-radius: 8px; min-height: 58px; padding: 4px 5px; font-size: 13px; }
+.cal-d.today { border-color: var(--gold); }
+.cal-d.future { opacity: 0.35; }
+.cal-n { font-size: 11px; color: var(--muted); }
+.cal-run { font-weight: 700; color: var(--text); margin-top: 2px; }
+.cal-run span { font-weight: 400; color: var(--muted); font-size: 11px; }
+.cal-lift { display: inline-block; background: var(--gold); color: #1a1408; font-size: 11px; font-weight: 700; border-radius: 4px; padding: 1px 5px; margin-top: 3px; }
+.cal-w { font-size: 13px; font-weight: 700; padding: 6px 0 0 6px; }
+.cal-w .muted { font-weight: 400; font-size: 12px; }
+@media (max-width: 600px) {
+  .cal { grid-template-columns: repeat(7, 1fr) 52px; grid-gap: 3px; }
+  .cal-d { min-height: 50px; padding: 3px; font-size: 12px; }
+  .cal-run span { display: none; }
+  .cal-lift { font-size: 9px; padding: 1px 3px; }
+  .cal-w { font-size: 11px; padding-left: 2px; }
+  .seg button { padding: 8px 10px; font-size: 14px; }
+  .htitle { font-size: 15px; }
+}

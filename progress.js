@@ -10,7 +10,7 @@
   var DAY = 86400000;
   var C = { mark: '#c19a5b', grid: '#2c271c', axis: '#9b917e', surface: '#17150f', text: '#efe6d4' };
 
-  var ui = { exercise: null, metric: 'top', open: {}, showTable: {} };
+  var ui = { exercise: null, metric: 'top', open: {}, showTable: {}, runMetric: 'pace', runFilter: 'outdoor', hist: 'all', histLimit: 25 };
 
   /* ---------- data ---------- */
   function parseCsv(text) {
@@ -48,6 +48,27 @@
   function compact(n) { return n >= 10000 ? Math.round(n / 1000) + 'K' : fmt(n); }
   function esc(s) { return String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;'); }
   function e1rm(w, r) { return r > 0 ? w * (1 + r / 30) : 0; }
+  function fmtPace(p) {
+    if (!p) return '\u2014';
+    var m = Math.floor(p), sec = Math.round((p - m) * 60);
+    if (sec === 60) { m++; sec = 0; }
+    return m + ':' + (sec < 10 ? '0' : '') + sec;
+  }
+  function fmtMin(m) { m = Math.round(m); return m >= 60 ? Math.floor(m / 60) + 'h ' + (m % 60) + 'm' : m + ' min'; }
+  function mondayOf(iso) { var d = toDate(iso); return new Date(d.getFullYear(), d.getMonth(), d.getDate() - (d.getDay() + 6) % 7).getTime(); }
+  function todayIso() { var n = new Date(); return n.getFullYear() + '-' + (n.getMonth() < 9 ? '0' : '') + (n.getMonth() + 1) + '-' + (n.getDate() < 10 ? '0' : '') + n.getDate(); }
+  function numOr(v) { return v === '' || v === undefined ? null : parseFloat(v); }
+  function parseRuns(rows) {
+    return rows.map(function (x) {
+      return { date: x.date, start: x.start, type: x.type, name: x.name, mi: numOr(x.distance_mi) || 0, moving: numOr(x.moving_min) || 0,
+        pace: numOr(x.pace_min_per_mi), hr: numOr(x.avg_hr), maxHr: numOr(x.max_hr), cad: numOr(x.cadence_spm),
+        elev: numOr(x.elev_gain_ft), load: numOr(x.training_load), te: numOr(x.aerobic_te), label: x.te_label,
+        zones: [x.z1_min, x.z2_min, x.z3_min, x.z4_min, x.z5_min].map(function (z) { return numOr(z) || 0; }) };
+    }).sort(function (a, b) { return a.start < b.start ? -1 : 1; });
+  }
+  function runLine(r) {
+    return r.mi.toFixed(1) + ' mi \u00b7 ' + fmtPace(r.pace) + '/mi' + (r.hr ? ' \u00b7 ' + r.hr + ' bpm' : '');
+  }
 
   function buildModel(rows) {
     var sessions = {}, order = [];
@@ -117,7 +138,7 @@
     var s = '<svg viewBox="0 0 ' + W + ' ' + H + '" class="chart" role="img" aria-label="' + esc(o.aria) + '">';
     ticks.forEach(function (t) {
       s += '<line x1="' + L + '" x2="' + (W - R) + '" y1="' + y(t) + '" y2="' + y(t) + '" stroke="' + C.grid + '" stroke-width="1"/>' +
-        '<text x="' + (L - 8) + '" y="' + (y(t) + 4) + '" text-anchor="end" class="tick">' + compact(t) + '</text>';
+        '<text x="' + (L - 8) + '" y="' + (y(t) + 4) + '" text-anchor="end" class="tick">' + (o.dec && t < 10 && t % 1 ? t.toFixed(1) : compact(t)) + '</text>';
     });
     var labelEvery = Math.ceil(points.length / (W < 600 ? 4 : 8));
     points.forEach(function (p, i) {
@@ -144,11 +165,15 @@
     var ticks = tickRange(o.zero ? 0 : vmin * 0.92, vmax, 4);
     var lo = ticks[0], hi = ticks[ticks.length - 1];
     var x = function (t) { return L + (W - L - R) * (t - x0) / (x1 - x0); };
-    var y = function (v) { return T + (H - T - B) * (1 - (v - lo) / ((hi - lo) || 1)); };
+    var y = function (v) {
+      var f = (v - lo) / ((hi - lo) || 1);
+      return T + (H - T - B) * (o.invert ? f : 1 - f);
+    };
+    var tf = o.fmt || compact;
     var s = '<svg viewBox="0 0 ' + W + ' ' + H + '" class="chart" role="img" aria-label="' + esc(o.aria) + '">';
     ticks.forEach(function (t) {
       s += '<line x1="' + L + '" x2="' + (W - R) + '" y1="' + y(t) + '" y2="' + y(t) + '" stroke="' + C.grid + '" stroke-width="1"/>' +
-        '<text x="' + (L - 8) + '" y="' + (y(t) + 4) + '" text-anchor="end" class="tick">' + compact(t) + '</text>';
+        '<text x="' + (L - 8) + '" y="' + (y(t) + 4) + '" text-anchor="end" class="tick">' + tf(t) + '</text>';
     });
     // x labels: Monday dates for spans under ~3 months, month names otherwise
     var marks = [], maxLabels = W < 600 ? 4 : 7;
@@ -172,8 +197,8 @@
     });
     s += '<path d="' + path + '" fill="none" stroke="' + C.mark + '" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>';
     points.forEach(function (p, i) {
-      s += '<circle cx="' + x(xs[i]) + '" cy="' + y(p.value) + '" r="5" fill="' + C.mark + '" stroke="' + C.surface + '" stroke-width="2"/>' +
-        '<circle cx="' + x(xs[i]) + '" cy="' + y(p.value) + '" r="16" fill="transparent" class="hit" data-tip="' + esc(p.tip) + '"/>';
+      s += '<circle cx="' + x(xs[i]) + '" cy="' + y(p.value) + '" r="' + (points.length > 40 ? 4 : 5) + '" fill="' + C.mark + '" stroke="' + C.surface + '" stroke-width="2"/>' +
+        '<circle cx="' + x(xs[i]) + '" cy="' + y(p.value) + '" r="' + (points.length > 40 ? 9 : 16) + '" fill="transparent" class="hit" data-tip="' + esc(p.tip) + '"/>';
     });
     var last = points[points.length - 1];
     s += '<text x="' + (x(xs[xs.length - 1]) + 10) + '" y="' + (y(last.value) + 5) + '" class="endlabel">' + esc(o.endLabel(last.value)) + '</text>';
@@ -195,46 +220,109 @@
 
   /* ---------- sections ---------- */
   function tiles(m) {
-    var now = new Date(), today = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
-    var year = String(now.getFullYear());
-    var inDays = function (n) { return m.sessions.filter(function (s) { return today - toDate(s.date).getTime() < n * DAY; }); };
-    var last30 = inDays(30), prev = m.sessions.filter(function (s) { var a = today - toDate(s.date).getTime(); return a >= 30 * DAY && a < 60 * DAY; });
-    var vol30 = last30.reduce(function (a, s) { return a + s.volume; }, 0);
-    var volPrev = prev.reduce(function (a, s) { return a + s.volume; }, 0);
-    var delta = volPrev ? Math.round((vol30 - volPrev) / volPrev * 100) : null;
-    var last = m.sessions[m.sessions.length - 1];
+    var today = toDate(todayIso()).getTime();
+    var age = function (iso) { return today - toDate(iso).getTime(); };
+    var win = function (list, from, to) { return list.filter(function (x) { var a = age(x.date); return a >= from * DAY && a < to * DAY; }); };
+    var pct = function (now, before) { if (!before) return ''; var d = Math.round((now - before) / before * 100); return (d >= 0 ? '+' : '−') + Math.abs(d) + '% vs prior 30 days'; };
+    var l30 = win(m.sessions, 0, 30), lp = win(m.sessions, 30, 60);
+    var r30 = win(m.runs, 0, 30), rp = win(m.runs, 30, 60);
+    var vol = function (l) { return l.reduce(function (a, s) { return a + s.volume; }, 0); };
+    var mi = function (l) { return l.reduce(function (a, x) { return a + x.mi; }, 0); };
     var t = [
-      ['Workouts in ' + year, m.sessions.filter(function (s) { return s.date.slice(0, 4) === year; }).length, ''],
-      ['Workouts, last 30 days', last30.length, (inDays(60).length - last30.length) + ' the 30 days before'],
-      ['Volume, last 30 days', compact(vol30) + ' lbs', delta === null ? '' : (delta >= 0 ? '+' : '−') + Math.abs(delta) + '% vs prior 30 days'],
-      ['Last workout', last ? prettyDate(last.date) : '—', last ? last.title : '']
+      ['Lifts, last 30 days', l30.length, lp.length + ' the 30 days before'],
+      ['Lifting volume, last 30 days', compact(vol(l30)) + ' lbs', pct(vol(l30), vol(lp))],
+      ['Runs, last 30 days', r30.length, rp.length + ' the 30 days before'],
+      ['Miles, last 30 days', mi(r30).toFixed(1), pct(mi(r30), mi(rp))]
     ];
     return '<div class="ptiles">' + t.map(function (x) {
       return '<div class="ptile"><div class="k">' + esc(x[0]) + '</div><div class="v">' + esc(x[1]) + '</div><div class="d">' + esc(x[2]) + '</div></div>';
     }).join('') + '</div>';
   }
 
+  // Last 8 weeks, Monday to Sunday: what was done each day.
+  function calendar(m) {
+    var byDay = {};
+    var add = function (iso, kind, text, tip) { (byDay[iso] = byDay[iso] || []).push({ kind: kind, text: text, tip: tip }); };
+    m.sessions.forEach(function (s) { add(s.date, 'lift', s.title.slice(0, 3), s.title + ' lift · ' + s.sets + ' sets · ' + fmt(s.volume) + ' lbs'); });
+    m.runs.forEach(function (r) { add(r.date, 'run', r.mi.toFixed(1), (r.name || 'Run') + '\n' + runLine(r)); });
+    var today = todayIso(), start = addDays(mondayOf(today), -7 * 7), weeks = [];
+    for (var w = 0; w < 8; w++) {
+      var days = [], wkMi = 0, wkLifts = 0;
+      for (var d = 0; d < 7; d++) {
+        var t = new Date(addDays(start, w * 7 + d));
+        var iso = t.getFullYear() + '-' + (t.getMonth() < 9 ? '0' : '') + (t.getMonth() + 1) + '-' + (t.getDate() < 10 ? '0' : '') + t.getDate();
+        var items = byDay[iso] || [];
+        items.forEach(function (it) { if (it.kind === 'run') wkMi += parseFloat(it.text); else wkLifts++; });
+        days.push({ iso: iso, d: t.getDate(), items: items, future: iso > today, today: iso === today });
+      }
+      weeks.push({ days: days, mi: wkMi, lifts: wkLifts });
+    }
+    var head = ['M', 'T', 'W', 'T', 'F', 'S', 'S'].map(function (x) { return '<div class="cal-h">' + x + '</div>'; }).join('') + '<div class="cal-h">Week</div>';
+    var body = weeks.map(function (wk) {
+      return wk.days.map(function (dd) {
+        var tip = dd.items.map(function (it) { return it.tip; }).join('\n\n');
+        return '<div class="cal-d' + (dd.today ? ' today' : '') + (dd.future ? ' future' : '') + '"' + (tip ? ' data-tip="' + esc(prettyDate(dd.iso) + '\n' + tip) + '"' : '') + '>' +
+          '<div class="cal-n">' + dd.d + '</div>' + dd.items.map(function (it) {
+            return '<div class="cal-' + it.kind + '">' + (it.kind === 'run' ? esc(it.text) + '<span> mi</span>' : esc(it.text)) + '</div>';
+          }).join('') + '</div>';
+      }).join('') + '<div class="cal-w"><div>' + wk.mi.toFixed(1) + ' mi</div><div class="muted">' + wk.lifts + ' lift' + (wk.lifts === 1 ? '' : 's') + '</div></div>';
+    }).join('');
+    return '<section class="psec"><h3>Training calendar</h3><div class="psub">Last 8 weeks. Gold squares are lifts, numbers are miles run.</div>' +
+      '<div class="cal">' + head + body + '</div></section>';
+  }
+
   function weekly(m) {
-    if (!m.sessions.length) return '';
-    var mondayOf = function (iso) { var d = toDate(iso); var off = (d.getDay() + 6) % 7; return d.getTime() - off * DAY; };
-    var start = mondayOf(m.sessions[0].date), now = new Date();
-    var end = mondayOf(now.getFullYear() + '-' + (now.getMonth() + 1) + '-' + now.getDate());
+    if (!m.sessions.length && !m.runs.length) return '';
+    var firsts = [];
+    if (m.sessions.length) firsts.push(m.sessions[0].date);
+    if (m.runs.length) firsts.push(m.runs[0].date);
+    var start = mondayOf(firsts.sort()[0]), end = mondayOf(todayIso());
     var weeks = [];
-    for (var w = start; w <= end + DAY; w = addDays(w, 7)) weeks.push({ t: w, volume: 0, n: 0 });
+    for (var w = start; w <= end + DAY; w = addDays(w, 7)) weeks.push({ t: w, volume: 0, n: 0, mi: 0, runs: 0 });
     weeks = weeks.slice(chartW() < 600 ? -16 : -30);
-    m.sessions.forEach(function (s) {
-      var t = mondayOf(s.date);
-      weeks.forEach(function (wk) { if (Math.abs(wk.t - t) < DAY) { wk.volume += s.volume; wk.n++; } });
+    var find = function (iso) { var t = mondayOf(iso); return weeks.filter(function (wk) { return Math.abs(wk.t - t) < DAY; })[0]; };
+    m.sessions.forEach(function (s) { var wk = find(s.date); if (wk) { wk.volume += s.volume; wk.n++; } });
+    m.runs.forEach(function (r) { var wk = find(r.date); if (wk) { wk.mi += r.mi; wk.runs++; } });
+    var label = function (wk) { var d = new Date(wk.t); return MONTHS[d.getMonth()] + ' ' + d.getDate(); };
+    var miles = weeks.map(function (wk) { return { label: label(wk), value: wk.mi, tip: 'Week of ' + label(wk) + '\n' + wk.runs + ' run' + (wk.runs === 1 ? '' : 's') + '\n' + wk.mi.toFixed(1) + ' miles' }; });
+    var vol = weeks.map(function (wk) { return { label: label(wk), value: wk.volume, tip: 'Week of ' + label(wk) + '\n' + wk.n + ' lift' + (wk.n === 1 ? '' : 's') + '\n' + fmt(wk.volume) + ' lbs' }; });
+    var table = '<table class="ptable"><tr><th>Week of</th><th>Runs</th><th>Miles</th><th>Lifts</th><th>Volume (lbs)</th></tr>' +
+      weeks.slice().reverse().map(function (wk) {
+        return '<tr><td>' + label(wk) + '</td><td>' + wk.runs + '</td><td>' + wk.mi.toFixed(1) + '</td><td>' + wk.n + '</td><td>' + fmt(wk.volume) + '</td></tr>';
+      }).join('') + '</table>';
+    return section('weekly', 'Weekly training', 'Last ' + weeks.length + ' weeks, same weeks in both charts',
+      '<div class="pchart-label">Miles run</div>' + columnChart(miles, { aria: 'Weekly miles run', dec: true }) +
+      '<div class="pchart-label">Lifting volume (lbs)</div>' + columnChart(vol, { aria: 'Weekly lifting volume' }), table);
+  }
+
+  function runTrend(m) {
+    if (!m.runs.length) return '';
+    var filters = [['outdoor', 'Outdoor'], ['treadmill', 'Treadmill'], ['all', 'All runs']];
+    var metrics = [['pace', 'Pace'], ['hr', 'Heart rate'], ['mi', 'Distance'], ['cad', 'Cadence']];
+    var list = m.runs.filter(function (r) {
+      return ui.runFilter === 'all' || (ui.runFilter === 'treadmill' ? r.type === 'treadmill' : r.type !== 'treadmill');
+    }).filter(function (r) { return r[ui.runMetric] !== null && r[ui.runMetric] !== undefined; });
+    var M = ui.runMetric;
+    var subs = { pace: 'Average pace per run, moving time (higher on the chart = faster)', hr: 'Average heart rate per run (bpm)',
+      mi: 'Distance per run (miles)', cad: 'Average cadence per run (steps per minute)' };
+    var fmtV = M === 'pace' ? fmtPace : M === 'mi' ? function (v) { return v.toFixed(1); } : function (v) { return fmt(v); };
+    var pts = list.map(function (r) {
+      return { date: r.date, value: r[M], tip: prettyDate(r.date, true) + ' · ' + (r.name || 'Run') + '\n' + runLine(r) + (r.cad ? '\n' + r.cad + ' spm' : '') };
     });
-    var pts = weeks.map(function (wk) {
-      var d = new Date(wk.t);
-      return { label: MONTHS[d.getMonth()] + ' ' + d.getDate(), value: wk.volume,
-        tip: 'Week of ' + MONTHS[d.getMonth()] + ' ' + d.getDate() + '\n' + wk.n + ' workout' + (wk.n === 1 ? '' : 's') + '\n' + fmt(wk.volume) + ' lbs' };
-    });
-    var table = '<table class="ptable"><tr><th>Week of</th><th>Workouts</th><th>Volume (lbs)</th></tr>' +
-      weeks.slice().reverse().map(function (wk) { var d = new Date(wk.t); return '<tr><td>' + MONTHS[d.getMonth()] + ' ' + d.getDate() + '</td><td>' + wk.n + '</td><td>' + fmt(wk.volume) + '</td></tr>'; }).join('') + '</table>';
-    return section('weekly', 'Weekly volume', 'Total pounds moved per week (weight × reps), last ' + weeks.length + ' weeks',
-      columnChart(pts, { aria: 'Weekly lifting volume' }), table);
+    var controls = '<div class="pcontrols"><div class="seg">' + metrics.map(function (o) {
+      return '<button data-pa="runMetric" data-v="' + o[0] + '" class="' + (M === o[0] ? 'on' : '') + '">' + o[1] + '</button>';
+    }).join('') + '</div><div class="seg">' + filters.map(function (o) {
+      return '<button data-pa="runFilter" data-v="' + o[0] + '" class="' + (ui.runFilter === o[0] ? 'on' : '') + '">' + o[1] + '</button>';
+    }).join('') + '</div></div>';
+    var chart = pts.length < 2 ? '<p class="muted small">Not enough runs for this view yet.</p>' :
+      lineChart(pts, { aria: 'Running ' + subs[M], invert: M === 'pace', zero: M === 'mi', fmt: M === 'pace' ? fmtPace : null,
+        endLabel: fmtV });
+    var table = '<table class="ptable"><tr><th>Date</th><th>Run</th><th>Miles</th><th>Pace</th><th>HR</th><th>Cadence</th></tr>' +
+      list.slice().reverse().map(function (r) {
+        return '<tr><td>' + prettyDate(r.date, true) + '</td><td>' + esc(r.name || '') + '</td><td>' + r.mi.toFixed(2) + '</td><td>' + fmtPace(r.pace) +
+          '</td><td>' + (r.hr || '') + '</td><td>' + (r.cad || '') + '</td></tr>';
+      }).join('') + '</table>';
+    return section('runs', 'Running trend', subs[M] + ' · ' + list.length + ' runs', controls + chart, table);
   }
 
   function trend(m) {
@@ -286,19 +374,42 @@
   }
 
   function history(m) {
-    var list = m.sessions.slice().reverse();
-    return '<section class="psec"><h3>Workout history</h3><div class="psub">' + list.length + ' workouts. Tap one to see every set.</div>' +
-      list.map(function (s) {
-        var open = ui.open[s.key];
-        return '<div class="hrow' + (open ? ' open' : '') + '"><button class="hhead" data-pa="toggle" data-v="' + esc(s.key) + '">' +
-          '<span class="hdate">' + prettyDate(s.date, true) + '</span><span class="htitle">' + esc(s.title) + '</span>' +
-          '<span class="hmeta">' + s.sets + ' sets · ' + compact(s.volume) + ' lbs</span><span class="hcaret">' + (open ? '−' : '+') + '</span></button>' +
-          (open ? '<div class="hbody">' + s.exOrder.map(function (n) {
-            var e = s.exercises[n];
-            return '<div class="hex"><span>' + esc(n) + '</span><span class="muted">' + esc(setsText(e.sets)) +
-              (e.sets.every(function (x) { return x.w === null; }) ? ' reps' : e.perHand ? ' (each hand)' : '') + '</span></div>';
-          }).join('') + '</div>' : '') + '</div>';
-      }).join('') + '</section>';
+    var items = m.sessions.map(function (s) { return { kind: 'lift', key: 'L' + s.key, date: s.date, sortKey: s.date + 'L', s: s }; })
+      .concat(m.runs.map(function (r) { return { kind: 'run', key: 'R' + r.start, date: r.date, sortKey: r.start, r: r }; }))
+      .filter(function (it) { return ui.hist === 'all' || ui.hist === it.kind; })
+      .sort(function (a, b) { return a.sortKey < b.sortKey ? 1 : -1; });
+    var shown = items.slice(0, ui.histLimit);
+    var seg = '<div class="seg" style="margin-bottom:10px">' + [['all', 'All'], ['lift', 'Lifts'], ['run', 'Runs']].map(function (o) {
+      return '<button data-pa="hist" data-v="' + o[0] + '" class="' + (ui.hist === o[0] ? 'on' : '') + '">' + o[1] + '</button>';
+    }).join('') + '</div>';
+    var rows = shown.map(function (it) {
+      var open = ui.open[it.key], head, body = '';
+      if (it.kind === 'lift') {
+        var s = it.s;
+        head = '<span class="htitle"><span class="kind lift"></span>' + esc(s.title) + ' lift</span><span class="hmeta">' + s.sets + ' sets · ' + compact(s.volume) + ' lbs</span>';
+        if (open) body = s.exOrder.map(function (n) {
+          var e = s.exercises[n];
+          return '<div class="hex"><span>' + esc(n) + '</span><span class="muted">' + esc(setsText(e.sets)) +
+            (e.sets.every(function (x) { return x.w === null; }) ? ' reps' : e.perHand ? ' (each hand)' : '') + '</span></div>';
+        }).join('');
+      } else {
+        var r = it.r;
+        head = '<span class="htitle"><span class="kind run"></span>' + esc(r.name || 'Run') + '</span><span class="hmeta">' + esc(runLine(r)) + '</span>';
+        if (open) body = [
+          ['Distance', r.mi.toFixed(2) + ' mi'], ['Moving time', fmtMin(r.moving)], ['Pace', fmtPace(r.pace) + ' /mi'],
+          ['Heart rate', r.hr ? r.hr + ' avg · ' + r.maxHr + ' max' : '—'], ['Cadence', r.cad ? r.cad + ' spm' : '—'],
+          ['Elevation gain', r.elev !== null ? fmt(r.elev) + ' ft' : '—'],
+          ['Training effect', (r.te !== null ? r.te.toFixed(1) : '—') + (r.label ? ' · ' + r.label.replace(/_/g, ' ').toLowerCase() : '')],
+          ['Time in HR zones 1–5', r.zones.map(function (z) { return Math.round(z); }).join(' / ') + ' min']
+        ].map(function (kv) { return '<div class="hex"><span>' + kv[0] + '</span><span class="muted">' + esc(kv[1]) + '</span></div>'; }).join('');
+      }
+      return '<div class="hrow' + (open ? ' open' : '') + '"><button class="hhead" data-pa="toggle" data-v="' + esc(it.key) + '">' +
+        '<span class="hdate">' + prettyDate(it.date, true) + '</span>' + head + '<span class="hcaret">' + (open ? '−' : '+') + '</span></button>' +
+        (open ? '<div class="hbody">' + body + '</div>' : '') + '</div>';
+    }).join('');
+    var more = items.length > shown.length ? '<button class="ghost small" style="margin-top:10px" data-pa="more">Show ' + Math.min(25, items.length - shown.length) + ' more</button>' : '';
+    return '<section class="psec"><h3>Activity history</h3><div class="psub">' + items.length + ' ' + (ui.hist === 'run' ? 'runs' : ui.hist === 'lift' ? 'lifts' : 'activities') +
+      '. Tap one for details.</div>' + seg + rows + more + '</section>';
   }
 
   function section(id, title, sub, body, table) {
@@ -313,8 +424,8 @@
 
   function draw() {
     if (!root) return;
-    if (!model.sessions.length) { root.innerHTML = '<p class="muted">No workouts yet.</p>'; return; }
-    root.innerHTML = tiles(model) + keyLifts(model) + trend(model) + weekly(model) + history(model) +
+    if (!model.sessions.length && !model.runs.length) { root.innerHTML = '<p class="muted">No workouts yet.</p>'; return; }
+    root.innerHTML = tiles(model) + calendar(model) + weekly(model) + runTrend(model) + keyLifts(model) + trend(model) + history(model) +
       '<div id="ptip" class="ptip hidden"></div>';
   }
 
@@ -325,6 +436,10 @@
       if (!t || t === el) return;
       var a = t.getAttribute('data-pa'), v = t.getAttribute('data-v');
       if (a === 'metric') ui.metric = v;
+      else if (a === 'runMetric') ui.runMetric = v;
+      else if (a === 'runFilter') ui.runFilter = v;
+      else if (a === 'hist') { ui.hist = v; ui.histLimit = 25; }
+      else if (a === 'more') ui.histLimit += 25;
       else if (a === 'pick') { ui.exercise = v; ui.metric = 'top'; draw(); var tr = root.querySelector('[data-pa=exercise]'); if (tr) tr.scrollIntoView(); return; }
       else if (a === 'toggle') ui.open[v] = !ui.open[v];
       else if (a === 'table') ui.showTable[v] = !ui.showTable[v];
@@ -339,7 +454,8 @@
       if (!tip) return;
       var src = ev.touches ? ev.touches[0] : ev;
       var t = ev.target;
-      if (!t.getAttribute || !t.getAttribute('data-tip')) {
+      for (var up = 0; up < 3 && t && t.getAttribute && !t.getAttribute('data-tip') && t !== el; up++) t = t.parentNode;
+      if (!t || !t.getAttribute || !t.getAttribute('data-tip')) {
         var under = ev.touches ? document.elementFromPoint(src.clientX, src.clientY) : null;
         if (under && under.getAttribute && under.getAttribute('data-tip')) t = under;
         else { tip.className = 'ptip hidden'; return; }
@@ -360,8 +476,9 @@
   }
 
   window.LionProgress = {
-    render: function (container, csvText) {
-      model = buildModel(parseCsv(csvText));
+    render: function (container, liftsCsv, runsCsv) {
+      model = buildModel(liftsCsv ? parseCsv(liftsCsv) : []);
+      model.runs = runsCsv ? parseRuns(parseCsv(runsCsv)) : [];
       if (root !== container) { root = container; bind(container); }
       draw();
     },

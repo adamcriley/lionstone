@@ -14,7 +14,7 @@
   var KEYS = {
     config: 'ls.config', routines: 'ls.routines', recent: 'ls.recent',
     current: 'ls.current', outbox: 'ls.outbox', lastSync: 'ls.lastSync', lastDone: 'ls.lastDone',
-    summary: 'ls.summary'
+    summary: 'ls.summary', runs: 'ls.runs'
   };
   var DEFAULT_CONFIG = { token: '', owner: 'adamcriley', repo: 'training-logs', branch: 'main', rest: 90 };
   var DAYS = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
@@ -34,6 +34,7 @@
     lastSync: load(KEYS.lastSync, null),
     lastDone: load(KEYS.lastDone, null),
     summary: load(KEYS.summary, null),
+    runs: load(KEYS.runs, null),
     syncing: false,
     message: '',
     restEnd: null,
@@ -132,6 +133,8 @@
       }
       var summaryFile = await gh('GET', 'summary/lifts.csv');
       if (summaryFile) { state.summary = b64decode(summaryFile.content); save(KEYS.summary, state.summary); }
+      var runsFile = await gh('GET', 'summary/runs.csv');
+      if (runsFile) { state.runs = b64decode(runsFile.content); save(KEYS.runs, state.runs); }
       state.routines = routines; save(KEYS.routines, routines);
       state.recent = recent; save(KEYS.recent, recent);
       state.lastSync = new Date().toISOString(); save(KEYS.lastSync, state.lastSync);
@@ -325,7 +328,7 @@
   function renderProgress() {
     var out = '<div class="wrap">' + header('Progress');
     if (!window.LionProgress) out += '<p class="muted">Progress view failed to load.</p>';
-    else if (!state.summary) out += '<p class="muted">' + (state.syncing ? 'Loading your history\u2026' : 'No history loaded yet. Tap Sync on the Train tab.') + '</p>';
+    else if (!state.summary && !state.runs) out += '<p class="muted">' + (state.syncing ? 'Loading your history\u2026' : 'No history loaded yet. Tap Sync on the Train tab.') + '</p>';
     else out += '<div id="progress-root" class="progress"></div>';
     return out + '</div>';
   }
@@ -440,7 +443,7 @@
     else html = renderHome();
     app.innerHTML = html;
     var pr = document.getElementById('progress-root');
-    if (pr) window.LionProgress.render(pr, state.summary);
+    if (pr) window.LionProgress.render(pr, state.summary, state.runs);
   }
 
   /* ---------- events ---------- */
