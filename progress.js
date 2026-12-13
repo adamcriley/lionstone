@@ -11,7 +11,7 @@
   var C = { mark: '#c19a5b', grid: '#2c271c', axis: '#9b917e', surface: '#17150f', text: '#efe6d4' };
 
   var ui = { exercise: null, metric: 'top', open: {}, showTable: {}, runMetric: 'pace', runKind: 'run', runWhere: 'all',
-    hist: 'all', histLimit: 25, paddleOpen: false };
+    hist: 'all', histLimit: 25, paddleOpen: false, ready: 'form' };
   var WALK_PACE = 15; // min/mi, same threshold as scripts/build_summary.py
 
   /* ---------- data ---------- */
@@ -75,6 +75,13 @@
         mph: numOr(x.speed_mph), hr: numOr(x.avg_hr), maxHr: numOr(x.max_hr), load: numOr(x.training_load), te: numOr(x.aerobic_te),
         cal: numOr(x.calories) };
     }).sort(function (a, b) { return a.start < b.start ? -1 : 1; });
+  }
+  function parseModel(rows) {
+    var n = function (v) { return parseFloat(v) || 0; };
+    return rows.map(function (x) {
+      return { date: x.date, run: n(x.run_load), walk: n(x.walk_load), paddle: n(x.paddle_load), lift: n(x.lift_load),
+        leg: n(x.leg_load), total: n(x.total_load), fitness: numOr(x.fitness), fatigue: numOr(x.fatigue), form: numOr(x.form) };
+    });
   }
   function paddleLine(k) { return k.mi.toFixed(1) + ' mi \u00b7 ' + fmtMin(k.minutes) + (k.mph ? ' \u00b7 ' + k.mph.toFixed(1) + ' mph' : ''); }
   function onlyRuns(list) { return list.filter(function (r) { return r.kind === 'run'; }); }
@@ -174,7 +181,7 @@
     var x0 = Math.min.apply(null, xs), x1 = Math.max.apply(null, xs);
     if (x1 - x0 < 14 * DAY) { x0 -= 7 * DAY; x1 += 7 * DAY; }
     var vmin = Math.min.apply(null, vals), vmax = Math.max.apply(null, vals);
-    var ticks = tickRange(o.zero ? 0 : vmin * 0.92, vmax, 4);
+    var ticks = tickRange(o.zero ? 0 : vmin < 0 ? vmin * 1.08 : vmin * 0.92, vmax, 4);
     var lo = ticks[0], hi = ticks[ticks.length - 1];
     var x = function (t) { return L + (W - L - R) * (t - x0) / (x1 - x0); };
     var y = function (v) {
@@ -209,10 +216,11 @@
     });
     s += '<path d="' + path + '" fill="none" stroke="' + C.mark + '" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>';
     points.forEach(function (p, i) {
-      s += '<circle cx="' + x(xs[i]) + '" cy="' + y(p.value) + '" r="' + (points.length > 40 ? 4 : 5) + '" fill="' + C.mark + '" stroke="' + C.surface + '" stroke-width="2"/>' +
+      s += (o.dots === false ? '' : '<circle cx="' + x(xs[i]) + '" cy="' + y(p.value) + '" r="' + (points.length > 40 ? 4 : 5) + '" fill="' + C.mark + '" stroke="' + C.surface + '" stroke-width="2"/>') +
         '<circle cx="' + x(xs[i]) + '" cy="' + y(p.value) + '" r="' + (points.length > 40 ? 9 : 16) + '" fill="transparent" class="hit" data-tip="' + esc(p.tip) + '"/>';
     });
     var last = points[points.length - 1];
+    if (o.dots === false) s += '<circle cx="' + x(xs[xs.length - 1]) + '" cy="' + y(last.value) + '" r="4" fill="' + C.mark + '" stroke="' + C.surface + '" stroke-width="2"/>';
     s += '<text x="' + (x(xs[xs.length - 1]) + 10) + '" y="' + (y(last.value) + 5) + '" class="endlabel">' + esc(o.endLabel(last.value)) + '</text>';
     return s + '</svg>';
   }
@@ -320,6 +328,53 @@
     return section('weekly', 'Weekly training', 'Last ' + weeks.length + ' weeks, same weeks in both charts',
       '<div class="pchart-label">Miles run (walks not included)</div>' + columnChart(miles, { aria: 'Weekly miles run', dec: true }) +
       '<div class="pchart-label">Lifting volume (lbs)</div>' + columnChart(vol, { aria: 'Weekly lifting volume' }), table);
+  }
+
+  // Training load & readiness, from summary/model_daily.csv (built by scripts/build_model.py).
+  function readiness(m) {
+    var days = m.daily || [];
+    if (days.length < 14) return '';
+    var fit = m.fit || {}, tau = fit.adopted || { tau1: 42, tau2: 7 };
+    var byWeek = {}, order = [];
+    days.forEach(function (d) {
+      var k = mondayOf(d.date), w = byWeek[k];
+      if (!w) { w = byWeek[k] = { t: k, run: 0, walk: 0, paddle: 0, lift: 0, leg: 0, total: 0, end: d }; order.push(k); }
+      w.run += d.run; w.walk += d.walk; w.paddle += d.paddle; w.lift += d.lift; w.leg += d.leg; w.total += d.total; w.end = d;
+    });
+    var weeks = order.map(function (k) { return byWeek[k]; }).slice(chartW() < 600 ? -16 : -30);
+    var label = function (w) { var d = new Date(w.t); return MONTHS[d.getMonth()] + ' ' + d.getDate(); };
+    var parts = function (w) {
+      return [['Runs', w.run], ['Walks', w.walk], ['Kayak', w.paddle], ['Lifts', w.lift]].filter(function (p) { return p[1] > 0; })
+        .map(function (p) { return p[0] + ' ' + fmt(p[1]); }).join('\n');
+    };
+    var cols = weeks.map(function (w) {
+      return { label: label(w), value: w.total, tip: 'Week of ' + label(w) + '\nTotal load ' + fmt(w.total) + (w.total ? '\n' + parts(w) : '') };
+    });
+    var M = ui.ready;
+    var subs = {
+      fitness: 'Fitness: your average daily load over about ' + tau.tau1 + ' days. Builds slowly, fades slowly.',
+      fatigue: 'Fatigue: your average daily load over about ' + tau.tau2 + ' days. Jumps after hard days, clears in about a week.',
+      form: 'Form = fitness \u2212 fatigue. Above 0: fresher than usual. Well below 0: carrying fatigue.'
+    };
+    var seg = '<div class="pcontrols"><div class="seg">' + [['form', 'Form'], ['fitness', 'Fitness'], ['fatigue', 'Fatigue']].map(function (o) {
+      return '<button data-pa="ready" data-v="' + o[0] + '" class="' + (M === o[0] ? 'on' : '') + '">' + o[1] + '</button>';
+    }).join('') + '</div></div>';
+    var pts = days.filter(function (d) { return d.fitness !== null; }).map(function (d) {
+      return { date: d.date, value: d[M], tip: prettyDate(d.date, true) + '\nFitness ' + fmt(d.fitness) + ' \u00b7 Fatigue ' + fmt(d.fatigue) +
+        ' \u00b7 Form ' + fmt(d.form) + (d.total ? '\nLoad that day ' + fmt(d.total) : '\nRest day') };
+    });
+    var note = fit.verdict || fit.note || '';
+    var table = '<table class="ptable"><tr><th>Week of</th><th>Runs</th><th>Walks</th><th>Kayak</th><th>Lifts</th><th>Legs (lifts)</th><th>Total</th><th>Fitness</th><th>Fatigue</th><th>Form</th></tr>' +
+      weeks.slice().reverse().map(function (w) {
+        return '<tr><td>' + label(w) + '</td><td>' + fmt(w.run) + '</td><td>' + fmt(w.walk) + '</td><td>' + fmt(w.paddle) + '</td><td>' + fmt(w.lift) +
+          '</td><td>' + fmt(w.leg) + '</td><td>' + fmt(w.total) + '</td><td>' + [w.end.fitness, w.end.fatigue, w.end.form].map(function (v) { return v === null ? '\u2014' : fmt(v); }).join('</td><td>') + '</td></tr>';
+      }).join('') + '</table>';
+    return section('ready', 'Training load & readiness', 'Runs, walks, kayaking and lifts on one scale (Garmin training load). A typical lift counts like an easy 30-minute run.',
+      '<div class="pchart-label">Weekly total load</div>' + columnChart(cols, { aria: 'Weekly total training load' }) +
+      '<div class="pchart-label">' + esc(subs[M]) + '</div>' + seg +
+      (pts.length < 2 ? '<p class="muted small">Fitness needs about six weeks of history before it means anything.</p>' :
+        lineChart(pts, { aria: subs[M], dots: false, zero: M !== 'form', endLabel: function (v) { return fmt(v); } })) +
+      (note ? '<p class="muted small">' + esc(note) + '</p>' : ''), table);
   }
 
   function runTrend(m) {
@@ -493,7 +548,7 @@
   function draw() {
     if (!root) return;
     if (!model.sessions.length && !model.runs.length) { root.innerHTML = '<p class="muted">No workouts yet.</p>'; return; }
-    root.innerHTML = tiles(model) + calendar(model) + weekly(model) + runTrend(model) + paddling(model) + keyLifts(model) + trend(model) + history(model) +
+    root.innerHTML = tiles(model) + calendar(model) + weekly(model) + readiness(model) + runTrend(model) + paddling(model) + keyLifts(model) + trend(model) + history(model) +
       '<div id="ptip" class="ptip hidden"></div>';
   }
 
@@ -507,6 +562,7 @@
       else if (a === 'runMetric') ui.runMetric = v;
       else if (a === 'runKind') ui.runKind = v;
       else if (a === 'runWhere') ui.runWhere = v;
+      else if (a === 'ready') ui.ready = v;
       else if (a === 'paddle') ui.paddleOpen = !ui.paddleOpen;
       else if (a === 'hist') { ui.hist = v; ui.histLimit = 25; }
       else if (a === 'more') ui.histLimit += 25;
@@ -546,10 +602,12 @@
   }
 
   window.LionProgress = {
-    render: function (container, liftsCsv, runsCsv, paddlesCsv) {
+    render: function (container, liftsCsv, runsCsv, paddlesCsv, modelCsv, modelFit) {
       model = buildModel(liftsCsv ? parseCsv(liftsCsv) : []);
       model.runs = runsCsv ? parseRuns(parseCsv(runsCsv)) : [];
       model.paddles = paddlesCsv ? parsePaddles(parseCsv(paddlesCsv)) : [];
+      model.daily = modelCsv ? parseModel(parseCsv(modelCsv)) : [];
+      model.fit = modelFit || null;
       if (root !== container) { root = container; bind(container); }
       draw();
     },

@@ -14,12 +14,12 @@
   var KEYS = {
     config: 'ls.config', routines: 'ls.routines', recent: 'ls.recent',
     current: 'ls.current', outbox: 'ls.outbox', lastSync: 'ls.lastSync', lastDone: 'ls.lastDone',
-    summary: 'ls.summary', runs: 'ls.runs', paddles: 'ls.paddles'
+    summary: 'ls.summary', runs: 'ls.runs', paddles: 'ls.paddles', model: 'ls.model', modelFit: 'ls.modelFit'
   };
   var DEFAULT_CONFIG = { token: '', owner: 'adamcriley', repo: 'training-logs', branch: 'main', rest: 90 };
   var DAYS = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
   var RECENT_FILES = 8;
-  var APP_VERSION = 5; // keep in step with ?v= in index.html and CACHE in sw.js
+  var APP_VERSION = 6; // keep in step with ?v= in index.html and CACHE in sw.js
 
   var app = document.getElementById('app');
   var restEl = document.getElementById('rest');
@@ -37,6 +37,8 @@
     summary: load(KEYS.summary, null),
     runs: load(KEYS.runs, null),
     paddles: load(KEYS.paddles, null),
+    model: load(KEYS.model, null),
+    modelFit: load(KEYS.modelFit, null),
     syncing: false,
     message: '',
     restEnd: null,
@@ -139,6 +141,10 @@
       if (runsFile) { state.runs = b64decode(runsFile.content); save(KEYS.runs, state.runs); }
       var paddleFile = await gh('GET', 'summary/paddling.csv');
       if (paddleFile) { state.paddles = b64decode(paddleFile.content); save(KEYS.paddles, state.paddles); }
+      var modelFile = await gh('GET', 'summary/model_daily.csv');
+      if (modelFile) { state.model = b64decode(modelFile.content); save(KEYS.model, state.model); }
+      var fit = await ghJson('summary/model_fit.json');
+      if (fit) { state.modelFit = fit; save(KEYS.modelFit, fit); }
       state.routines = routines; save(KEYS.routines, routines);
       state.recent = recent; save(KEYS.recent, recent);
       state.lastSync = new Date().toISOString(); save(KEYS.lastSync, state.lastSync);
@@ -450,7 +456,7 @@
     else html = renderHome();
     app.innerHTML = html;
     var pr = document.getElementById('progress-root');
-    if (pr) window.LionProgress.render(pr, state.summary, state.runs, state.paddles);
+    if (pr) window.LionProgress.render(pr, state.summary, state.runs, state.paddles, state.model, state.modelFit);
   }
 
   /* ---------- events ---------- */
