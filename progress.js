@@ -364,6 +364,7 @@
         ' \u00b7 Form ' + fmt(d.form) + (d.total ? '\nLoad that day ' + fmt(d.total) : '\nRest day') };
     });
     var note = fit.verdict || fit.note || '';
+    var legNote = fit.interference && fit.interference.verdict ? 'Leg days and next-day runs: ' + fit.interference.verdict : '';
     var table = '<table class="ptable"><tr><th>Week of</th><th>Runs</th><th>Walks</th><th>Kayak</th><th>Lifts</th><th>Legs (lifts)</th><th>Total</th><th>Fitness</th><th>Fatigue</th><th>Form</th></tr>' +
       weeks.slice().reverse().map(function (w) {
         return '<tr><td>' + label(w) + '</td><td>' + fmt(w.run) + '</td><td>' + fmt(w.walk) + '</td><td>' + fmt(w.paddle) + '</td><td>' + fmt(w.lift) +
@@ -374,7 +375,8 @@
       '<div class="pchart-label">' + esc(subs[M]) + '</div>' + seg +
       (pts.length < 2 ? '<p class="muted small">Fitness needs about six weeks of history before it means anything.</p>' :
         lineChart(pts, { aria: subs[M], dots: false, zero: M !== 'form', endLabel: function (v) { return fmt(v); } })) +
-      (note ? '<p class="muted small">' + esc(note) + '</p>' : ''), table);
+      (note ? '<p class="muted small">' + esc(note) + '</p>' : '') +
+      (legNote ? '<p class="muted small">' + esc(legNote) + '</p>' : ''), table);
   }
 
   function runTrend(m) {
