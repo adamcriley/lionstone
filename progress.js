@@ -58,6 +58,7 @@
   }
   function fmtMin(m) { m = Math.round(m); return m >= 60 ? Math.floor(m / 60) + 'h ' + (m % 60) + 'm' : m + ' min'; }
   function mondayOf(iso) { var d = toDate(iso); return new Date(d.getFullYear(), d.getMonth(), d.getDate() - (d.getDay() + 6) % 7).getTime(); }
+  function isoOf(t) { var d = new Date(t); return d.getFullYear() + '-' + (d.getMonth() < 9 ? '0' : '') + (d.getMonth() + 1) + '-' + (d.getDate() < 10 ? '0' : '') + d.getDate(); }
   function todayIso() { var n = new Date(); return n.getFullYear() + '-' + (n.getMonth() < 9 ? '0' : '') + (n.getMonth() + 1) + '-' + (n.getDate() < 10 ? '0' : '') + n.getDate(); }
   function numOr(v) { return v === '' || v === undefined ? null : parseFloat(v); }
   function parseRuns(rows) {
@@ -379,6 +380,35 @@
       (legNote ? '<p class="muted small">' + esc(legNote) + '</p>' : ''), table);
   }
 
+  // Coming up: the next 7 days of suggestions from summary/suggestions.json (built by scripts/suggest.py).
+  function runSpec(d) {
+    return d.distance_mi.toFixed(1) + ' mi \u00b7 ' + d.pace_text + ' /mi \u00b7 ' + d.speed_text + ' mph at ' + d.incline_pct + '%';
+  }
+  function comingUp(m) {
+    var s = m.sug;
+    if (!s || !s.days) return '';
+    var today = todayIso(), end = isoOf(addDays(toDate(today).getTime(), 6));
+    var days = s.days.filter(function (d) { return d.date >= today && d.date <= end; });
+    if (!days.length) return '';
+    var lastWhy = '';
+    var rows = days.map(function (d) {
+      var when = '<span class="sug-date">' + (d.date === today ? 'Today' : d.weekday + ' ' + prettyDate(d.date)) + '</span>';
+      var tag = d.optional ? '<span class="sug-tag">optional</span>' : '';
+      if (d.kind === 'lift') {
+        return '<div class="sug sug-lift">' + when + '<div><span class="kind lift"></span>' + esc(d.routine) + ' lift' + tag + '</div></div>';
+      }
+      var wp = d.workout_pace ? ' (' + d.workout_pace.pace_text + ' /mi \u00b7 ' + d.workout_pace.speed_text + ' mph)' : '';
+      return '<div class="sug">' + when + '<div><div class="sug-title"><span class="kind run"></span>' + esc(d.title) + tag + '</div>' +
+        '<div class="sug-main">' + esc(runSpec(d)) + '</div>' +
+        '<div class="sug-sub">~' + fmtMin(d.est_min) + (d.workout ? ' \u00b7 ' + esc(d.workout + wp) : '') + '</div>' +
+        (d.why && d.why !== lastWhy ? '<div class="sug-why">' + esc(lastWhy = d.why) + '</div>' : '') + '</div></div>';
+    }).join('');
+    var stale = s.generated < isoOf(addDays(toDate(today).getTime(), -2)) ? ' Built ' + prettyDate(s.generated) + '; sync to refresh.' : '';
+    var ep = s.easy_pace ? 'Easy pace ' + s.easy_pace.pace_text + ' /mi (' + s.easy_pace.speed_text + ' mph), from the ' + s.easy_pace.source + '.' : '';
+    return '<section class="psec"><h3>Coming up</h3><div class="psub">' + esc(ep + stale) + '</div>' + rows +
+      (s.safety_note ? '<p class="muted small" style="margin-top:10px">' + esc(s.safety_note) + '</p>' : '') + '</section>';
+  }
+
   function runTrend(m) {
     if (!m.runs.length) return '';
     var kinds = [['run', 'Runs'], ['walk', 'Walks'], ['all', 'Both']];
@@ -550,7 +580,7 @@
   function draw() {
     if (!root) return;
     if (!model.sessions.length && !model.runs.length) { root.innerHTML = '<p class="muted">No workouts yet.</p>'; return; }
-    root.innerHTML = tiles(model) + calendar(model) + weekly(model) + readiness(model) + runTrend(model) + paddling(model) + keyLifts(model) + trend(model) + history(model) +
+    root.innerHTML = tiles(model) + comingUp(model) + calendar(model) + weekly(model) + readiness(model) + runTrend(model) + paddling(model) + keyLifts(model) + trend(model) + history(model) +
       '<div id="ptip" class="ptip hidden"></div>';
   }
 
@@ -604,12 +634,13 @@
   }
 
   window.LionProgress = {
-    render: function (container, liftsCsv, runsCsv, paddlesCsv, modelCsv, modelFit) {
+    render: function (container, liftsCsv, runsCsv, paddlesCsv, modelCsv, modelFit, suggestions) {
       model = buildModel(liftsCsv ? parseCsv(liftsCsv) : []);
       model.runs = runsCsv ? parseRuns(parseCsv(runsCsv)) : [];
       model.paddles = paddlesCsv ? parsePaddles(parseCsv(paddlesCsv)) : [];
       model.daily = modelCsv ? parseModel(parseCsv(modelCsv)) : [];
       model.fit = modelFit || null;
+      model.sug = suggestions || null;
       if (root !== container) { root = container; bind(container); }
       draw();
     },

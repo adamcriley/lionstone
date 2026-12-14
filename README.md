@@ -8,7 +8,8 @@ Lifting tracker for the Lionstone gym iPad. Live at
   finished workout there as `lifting/YYYY-MM-DD.json`.
 - **Progress** mode (tab in the header, or open `/#progress`; phones open it by default) reads
   `summary/lifts.csv` and `summary/runs.csv`: training calendar, weekly miles and lifting volume,
-  training load & readiness (weekly load, fitness / fatigue / form, from `summary/model_daily.csv` and
+  coming up (the next 7 days of suggested runs: distance, pace, treadmill mph, reasons, from
+  `summary/suggestions.json`), training load & readiness (weekly load, fitness / fatigue / form, from `summary/model_daily.csv` and
   `summary/model_fit.json`), running trends (pace, HR, distance, cadence; runs vs walks at 15:00/mi; outdoor vs treadmill), kayaking
   (full section in season, one-line summary otherwise), main lifts, exercise trends and activity history.
 - Works offline: the app is cached, the workout in progress is saved on every tap, and finished
