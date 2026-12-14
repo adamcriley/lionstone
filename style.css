@@ -262,3 +262,34 @@ label { display: block; font-size: 15px; color: var(--muted); margin: 18px 0 6px
 .sug-sub { font-size: 15px; color: var(--text); margin-top: 2px; }
 .sug-why { font-size: 14px; color: var(--muted); margin-top: 4px; }
 .sug-tag { display: inline-block; margin-left: 8px; padding: 1px 7px; border: 1px solid var(--line); border-radius: 9px; font-size: 12px; color: var(--muted); }
+
+/* week preview (Train home) */
+.wk-head { display: -webkit-flex; display: flex; -webkit-align-items: center; align-items: center; margin-bottom: 8px; }
+.wk-label { -webkit-flex: 1; flex: 1; text-align: center; font-size: 17px; font-weight: 700; }
+.wk-arrow { font-size: 28px; padding: 4px 18px; line-height: 1; }
+.wk-arrow[disabled] { opacity: 0.25; }
+.wk { display: -webkit-flex; display: flex; margin: 0 -3px 14px; }
+.wk-day { -webkit-flex: 1; flex: 1; margin: 0 3px; padding: 10px 2px 8px; text-align: center; border-radius: 12px; min-height: 104px; }
+.wk-day.today { border-color: var(--gold); }
+.wk-day.sel { background: #2a2419; box-shadow: 0 0 0 2px var(--gold) inset; }
+.wk-day.opt .wk-run, .wk-day.opt .wk-lift { opacity: 0.6; }
+.wk-dow { font-size: 13px; color: var(--muted); text-transform: uppercase; letter-spacing: 0.06em; }
+.wk-n { font-size: 22px; font-weight: 700; margin: 2px 0 4px; }
+.wk-lift { font-size: 14px; color: var(--gold); font-weight: 700; }
+.wk-run { font-size: 16px; font-weight: 700; }
+.wk-run span { font-size: 12px; font-weight: 400; color: var(--muted); }
+.wk-done { font-size: 16px; color: var(--ok); height: 18px; margin-top: 2px; }
+.day-card { background: var(--card); border: 1px solid var(--line); border-radius: 16px; padding: 18px 20px; margin-bottom: 14px; }
+.day-when { font-size: 15px; color: var(--muted); }
+.opt-tag { display: inline-block; margin-left: 10px; padding: 1px 8px; border: 1px solid var(--line); border-radius: 9px; font-size: 12px; }
+.day-done { font-size: 15px; color: var(--ok); margin-top: 6px; }
+.day-title { font-size: 22px; font-weight: 700; margin-top: 6px; }
+.day-dist { font-size: 40px; font-weight: 800; color: var(--gold); margin-top: 2px; }
+.day-paces { display: -webkit-flex; display: flex; margin: 10px -6px 6px; }
+.day-pace { -webkit-flex: 1; flex: 1; margin: 0 6px; padding: 12px 14px; border: 1px solid var(--line); border-radius: 12px; background: #0f0e0a; }
+.day-pace .k { font-size: 13px; color: var(--muted); text-transform: uppercase; letter-spacing: 0.06em; }
+.day-pace .v { font-size: 30px; font-weight: 800; margin-top: 2px; }
+.day-pace .u { font-size: 14px; color: var(--muted); }
+.day-sub { font-size: 16px; margin-top: 8px; }
+.day-why { font-size: 14px; color: var(--muted); margin-top: 8px; line-height: 1.4; }
+.all-head { font-size: 15px; color: var(--muted); text-transform: uppercase; letter-spacing: 0.08em; margin: 22px 0 10px; }

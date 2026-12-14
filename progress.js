@@ -644,6 +644,7 @@
       if (root !== container) { root = container; bind(container); }
       draw();
     },
+    parseCsv: parseCsv,
     _model: function () { return model; }
   };
 })();

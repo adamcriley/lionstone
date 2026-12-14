@@ -6,6 +6,11 @@ Lifting tracker for the Lionstone gym iPad. Live at
 - Built for an original iPad Air on iOS 12 (Safari 12): plain HTML, CSS and ES2017 JavaScript, no build step.
 - Reads routines and recent workouts from the private `training-logs` repo and saves each
   finished workout there as `lifting/YYYY-MM-DD.json`.
+- **Train** opens on a week preview (Mon-Sun, arrows for last and next week). Tap a day: lift days
+  start today's routine; run days show the suggested distance with outside pace (min/mi) and
+  treadmill speed (mph at 1%) side by side, the time, the workout and why it changed. Done days
+  show what was logged. Suggestions come from `summary/suggestions.json`; every routine is still
+  listed below to start any of them today.
 - **Progress** mode (tab in the header, or open `/#progress`; phones open it by default) reads
   `summary/lifts.csv` and `summary/runs.csv`: training calendar, weekly miles and lifting volume,
   coming up (the next 7 days of suggested runs: distance, pace, treadmill mph, reasons, from

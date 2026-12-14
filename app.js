@@ -19,7 +19,7 @@
   var DEFAULT_CONFIG = { token: '', owner: 'adamcriley', repo: 'training-logs', branch: 'main', rest: 90 };
   var DAYS = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
   var RECENT_FILES = 8;
-  var APP_VERSION = 8; // keep in step with ?v= in index.html and CACHE in sw.js
+  var APP_VERSION = 9; // keep in step with ?v= in index.html and CACHE in sw.js
 
   var app = document.getElementById('app');
   var restEl = document.getElementById('rest');
@@ -27,6 +27,8 @@
 
   var state = {
     screen: 'home',
+    weekOffset: 0,
+    selDay: null,
     config: load(KEYS.config, null),
     routines: load(KEYS.routines, null),
     recent: load(KEYS.recent, []),
@@ -365,6 +367,127 @@
       '</div>';
   }
 
+  /* ---------- week preview (Train home) ---------- */
+  // Plan from summary/suggestions.json (built nightly by scripts/suggest.py in training-logs);
+  // done from summary/lifts.csv, summary/runs.csv, recent workouts and the upload queue.
+  var SHORT_DAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+  var LIFT_ON = { 1: 'Monday', 3: 'Wednesday', 5: 'Friday' };
+  var RUN_ON = { 0: true, 2: true, 4: true, 6: true };
+
+  function dayIso(d) { return localIso(d).slice(0, 10); }
+  function addDays(d, n) { return new Date(d.getFullYear(), d.getMonth(), d.getDate() + n); }
+  function mondayOf(d) { return addDays(d, -((d.getDay() + 6) % 7)); }
+  function fmtPace(p) {
+    var m = Math.floor(p), s = Math.round((p - m) * 60);
+    if (s === 60) { m++; s = 0; }
+    return m + ':' + pad(s);
+  }
+  function csvRows(text) {
+    return text && window.LionProgress && window.LionProgress.parseCsv ? window.LionProgress.parseCsv(text) : [];
+  }
+
+  function doneByDay() {
+    var done = {};
+    var add = function (iso, item) { (done[iso] = done[iso] || []).push(item); };
+    var lifts = {};
+    csvRows(state.summary).forEach(function (r) { lifts[r.date + '|' + r.workout] = (lifts[r.date + '|' + r.workout] || 0) + 1; });
+    state.recent.concat(state.outbox).forEach(function (w) {
+      var sets = w.exercises.reduce(function (a, e) { return a + e.sets.length; }, 0);
+      lifts[w.date + '|' + w.title] = Math.max(lifts[w.date + '|' + w.title] || 0, sets);
+    });
+    Object.keys(lifts).forEach(function (k) { var p = k.split('|'); add(p[0], { kind: 'lift', title: p[1], sets: lifts[k] }); });
+    csvRows(state.runs).forEach(function (r) {
+      add(r.date, { kind: r.kind === 'walk' ? 'walk' : 'run', mi: parseFloat(r.distance_mi) || 0, pace: parseFloat(r.pace_min_per_mi) || 0,
+        hr: r.avg_hr, treadmill: r.type === 'treadmill' });
+    });
+    return done;
+  }
+
+  function weekDays() {
+    var plan = {};
+    ((state.suggestions && state.suggestions.days) || []).forEach(function (d) { plan[d.date] = d; });
+    var done = doneByDay(), start = addDays(mondayOf(new Date()), 7 * state.weekOffset), out = [];
+    for (var i = 0; i < 7; i++) {
+      var d = addDays(start, i), iso = dayIso(d), p = plan[iso];
+      if (!p && LIFT_ON[d.getDay()]) p = { kind: 'lift', routine: LIFT_ON[d.getDay()] };
+      if (!p && RUN_ON[d.getDay()]) p = { kind: 'run', title: 'Run day' };
+      out.push({ date: d, iso: iso, plan: p, done: done[iso] || [] });
+    }
+    return out;
+  }
+
+  function isDone(day) {
+    var want = day.plan && day.plan.kind;
+    return day.done.some(function (x) { return want === 'lift' ? x.kind === 'lift' : x.kind === 'run'; });
+  }
+
+  function doneLine(x) {
+    if (x.kind === 'lift') return x.title + ' lift \u00b7 ' + x.sets + ' sets';
+    return (x.kind === 'walk' ? 'Walk ' : x.treadmill ? 'Treadmill run ' : 'Run ') + x.mi.toFixed(1) + ' mi' +
+      (x.pace ? ' \u00b7 ' + fmtPace(x.pace) + ' /mi \u00b7 ' + (60 / x.pace).toFixed(1) + ' mph' : '') + (x.hr ? ' \u00b7 ' + x.hr + ' bpm' : '');
+  }
+
+  function renderWeek() {
+    var days = weekDays(), today = dayIso(new Date());
+    if (!state.selDay || !days.some(function (d) { return d.iso === state.selDay; })) {
+      state.selDay = days.some(function (d) { return d.iso === today; }) ? today : days[0].iso;
+    }
+    var label = state.weekOffset === 0 ? 'This week' : state.weekOffset === 1 ? 'Next week' : state.weekOffset === -1 ? 'Last week' :
+      'Week of ' + prettyDate(days[0].iso);
+    var out = '<div class="wk-head"><button class="ghost wk-arrow" data-action="week" data-d="-1"' + (state.weekOffset <= -8 ? ' disabled' : '') + '>\u2039</button>' +
+      '<div class="wk-label">' + label + '</div>' +
+      '<button class="ghost wk-arrow" data-action="week" data-d="1"' + (state.weekOffset >= 1 ? ' disabled' : '') + '>\u203a</button></div><div class="wk">';
+    days.forEach(function (d) {
+      var p = d.plan, what = '';
+      if (p && p.kind === 'lift') what = '<div class="wk-lift">' + esc(p.routine.slice(0, 3)) + '</div>';
+      else if (p && p.distance_mi) what = '<div class="wk-run">' + p.distance_mi.toFixed(1) + '<span> mi</span></div>';
+      else if (p) what = '<div class="wk-run muted">Run</div>';
+      out += '<button class="wk-day' + (d.iso === today ? ' today' : '') + (d.iso === state.selDay ? ' sel' : '') + (p && p.optional ? ' opt' : '') +
+        '" data-action="day" data-d="' + d.iso + '"><div class="wk-dow">' + SHORT_DAYS[d.date.getDay()] + '</div><div class="wk-n">' + d.date.getDate() + '</div>' +
+        what + '<div class="wk-done">' + (isDone(d) ? '\u2713' : d.done.length ? '\u2022' : '') + '</div></button>';
+    });
+    out += '</div>' + renderDayDetail(days.filter(function (d) { return d.iso === state.selDay; })[0], today);
+    var s = state.suggestions;
+    if (s && s.generated && s.generated < dayIso(addDays(new Date(), -2))) {
+      out += '<p class="note">Suggestions were built ' + prettyDate(s.generated) + '. Tap Sync now to refresh.</p>';
+    } else if (!s) {
+      out += '<p class="note">No run suggestions yet. Tap Sync now.</p>';
+    }
+    return out;
+  }
+
+  function renderDayDetail(d, today) {
+    var p = d.plan, out = '<div class="day-card">';
+    var when = DAYS[d.date.getDay()] + ', ' + prettyDate(d.iso) + (d.iso === today ? '<span class="tag">TODAY</span>' : '');
+    out += '<div class="day-when">' + when + (p && p.optional ? '<span class="opt-tag">optional</span>' : '') + '</div>';
+    d.done.forEach(function (x) { out += '<div class="day-done">\u2713 Done: ' + esc(doneLine(x)) + '</div>'; });
+    if (!p) {
+      out += '<div class="day-title">Rest day</div>';
+    } else if (p.kind === 'lift') {
+      var r = state.routines && state.routines.routines.filter(function (x) { return x.name === p.routine; })[0];
+      if (d.iso === today && !isDone(d) && r) {
+        out += '</div><button class="routine today" data-action="start" data-name="' + esc(r.name) + '"><div class="grow"><div class="name">Start ' + esc(r.name) +
+          '</div><div class="meta">' + r.exercises.length + ' exercises</div></div><div class="go">\u203a</div></button>';
+        return out;
+      }
+      out += '<div class="day-title">' + esc(p.routine) + ' lift</div>' +
+        (r ? '<div class="day-sub">' + esc(r.exercises.map(function (e) { return e.name.replace(/ \(.*\)/, ''); }).join(' \u00b7 ')) + '</div>' : '');
+    } else if (!p.distance_mi) {
+      out += d.done.length ? '' : '<div class="day-title">Run day</div><div class="day-sub">' + (d.iso < today ? 'Nothing logged.' : 'No suggestion for this day yet.') + '</div>';
+    } else {
+      out += '<div class="day-title">' + esc(p.title) + '</div><div class="day-dist">' + p.distance_mi.toFixed(1) + ' mi</div>' +
+        '<div class="day-paces"><div class="day-pace"><div class="k">Outside</div><div class="v">' + esc(p.pace_text) + '</div><div class="u">min / mile</div></div>' +
+        '<div class="day-pace"><div class="k">Treadmill</div><div class="v">' + esc(p.speed_text) + '</div><div class="u">mph at ' + p.incline_pct + '% incline</div></div></div>' +
+        '<div class="day-sub">About ' + p.est_min + ' min' + (p.workout ? ' \u00b7 ' + esc(p.workout) : '') + '</div>';
+      if (p.workout_pace) {
+        out += '<div class="day-sub">Faster parts: ' + esc(p.workout_pace.pace_text) + ' /mi \u00b7 ' + esc(p.workout_pace.speed_text) + ' mph</div>';
+      }
+      if (p.why) out += '<div class="day-why">' + esc(p.why) + '</div>';
+      if (state.suggestions && state.suggestions.safety_note) out += '<div class="day-why">' + esc(state.suggestions.safety_note) + '</div>';
+    }
+    return out + '</div>';
+  }
+
   function renderHome() {
     var today = DAYS[new Date().getDay()];
     var out = '<div class="wrap">' + header(today + ', ' + prettyDate(localIso(new Date())));
@@ -372,9 +495,11 @@
       out += '<button class="routine today" data-action="resume"><div class="grow"><div class="name">Resume ' + esc(state.current.title) +
         '</div><div class="meta">Started ' + esc(state.current.start.slice(11)) + '</div></div><div class="go">›</div></button>';
     }
+    out += renderWeek();
     if (!state.routines) {
       out += '<p class="note">' + (state.syncing ? 'Loading your routines…' : 'No routines loaded yet.') + '</p>';
     } else {
+      out += '<h3 class="all-head">All routines</h3>';
       state.routines.routines.forEach(function (r) {
         var last = lastRoutineDate(r.name);
         out += '<button class="routine' + (r.name === today && !state.current ? ' today' : '') + '" data-action="start" data-name="' + esc(r.name) + '">' +
@@ -477,6 +602,11 @@
       var name = el.getAttribute('data-name');
       if (c && !window.confirm('You have a ' + c.title + ' workout in progress. Start ' + name + ' instead and discard it?')) return;
       startWorkout(name);
+    } else if (action === 'day') {
+      state.selDay = el.getAttribute('data-d'); render();
+    } else if (action === 'week') {
+      state.weekOffset = Math.max(-8, Math.min(1, state.weekOffset + (+el.getAttribute('data-d'))));
+      state.selDay = null; render();
     } else if (action === 'resume') {
       state.screen = 'workout'; render();
     } else if (action === 'tab-progress') {
