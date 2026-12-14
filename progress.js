@@ -11,7 +11,7 @@
   var C = { mark: '#c19a5b', grid: '#2c271c', axis: '#9b917e', surface: '#17150f', text: '#efe6d4' };
 
   var ui = { exercise: null, metric: 'top', open: {}, showTable: {}, runMetric: 'pace', runKind: 'run', runWhere: 'all',
-    hist: 'all', histLimit: 25, paddleOpen: false, ready: 'form' };
+    hist: 'all', histLimit: 25, paddleOpen: false, ready: 'form', race: 'half' };
   var WALK_PACE = 15; // min/mi, same threshold as scripts/build_summary.py
 
   /* ---------- data ---------- */
@@ -409,6 +409,52 @@
       (s.safety_note ? '<p class="muted small" style="margin-top:10px">' + esc(s.safety_note) + '</p>' : '') + '</section>';
   }
 
+  // Race forecasts from summary/forecast.csv (built by scripts/forecast.py), one row per day.
+  function hmmss(min) {
+    var s = Math.round(min * 60), h = Math.floor(s / 3600), m = Math.floor(s / 60) % 60, sec = s % 60;
+    return h + ':' + (m < 10 ? '0' : '') + m + ':' + (sec < 10 ? '0' : '') + sec;
+  }
+  function hmm(min) { var m = Math.round(min); return Math.floor(m / 60) + ':' + (m % 60 < 10 ? '0' : '') + (m % 60); }
+  function forecasts(m) {
+    var rows = m.forecast || [];
+    if (!rows.length) return '';
+    var last = rows[rows.length - 1], today = toDate(todayIso()).getTime();
+    var races = [['half', 'Half marathon', '2027-06-26'], ['full', 'Marathon', '2027-10-17']];
+    var cards = races.map(function (r) {
+      var k = r[0], weeks = Math.max(0, Math.round((toDate(r[2]).getTime() - today) / (7 * DAY)));
+      var actual = numOr(last[k + '_actual_min']);
+      return '<div class="ptile"><div class="k">' + r[1] + ' \u00b7 ' + prettyDate(r[2], true) + (actual ? '' : ' \u00b7 ' + weeks + ' weeks') + '</div>' +
+        '<div class="v">' + hmm(+last[k + '_min']) + '</div>' +
+        '<div class="d">Range ' + hmm(+last[k + '_low_min']) + '\u2013' + hmm(+last[k + '_high_min']) +
+        ' \u00b7 plain Riegel ' + hmm(+last[k + '_baseline_min']) + '</div>' +
+        (actual ? '<div class="d">Actual ' + hmm(actual) + ' (' + (actual > +last[k + '_min'] ? '+' : '\u2212') + hmm(Math.abs(actual - last[k + '_min'])) + ' vs forecast)</div>' : '') +
+        '</div>';
+    }).join('');
+    var ef = +last.ef_change_pct;
+    var basis = 'Based on ' + last.anchor_name + ' (' + prettyDate(last.anchor_date, true) + ', ' + hmmss(+last.anchor_min) + '). Running efficiency ' + (ef >= 0 ? '+' : '\u2212') + Math.abs(ef).toFixed(1) +
+      '% since then. Longest run in the last 16 weeks: ' + (+last.longest_mi).toFixed(1) + ' mi' +
+      (+last.full_exponent > 1.07 ? ', so the marathon forecast is slowed down for missing long runs; that shrinks as your long runs get longer.' : '.') +
+      ' The middle number is what today\'s fitness says; the fast end assumes training goes to plan.';
+    var R = ui.race;
+    var seg = '<div class="pcontrols"><div class="seg">' + races.map(function (r) {
+      return '<button data-pa="race" data-v="' + r[0] + '" class="' + (R === r[0] ? 'on' : '') + '">' + r[1] + '</button>';
+    }).join('') + '</div></div>';
+    var pts = rows.map(function (x) {
+      return { date: x.date, value: +x[R + '_min'], tip: prettyDate(x.date, true) + '\nForecast ' + hmm(+x[R + '_min']) + ' (' + hmm(+x[R + '_low_min']) + '\u2013' + hmm(+x[R + '_high_min']) + ')' };
+    });
+    var chart = pts.length < 2 ? '<p class="muted small">The forecast history starts today and adds a point each day.</p>' :
+      lineChart(pts, { aria: 'Forecast history', fmt: hmm, dots: pts.length <= 40, endLabel: hmm });
+    var table = '<table class="ptable"><tr><th>Date</th><th>Half</th><th>Half range</th><th>Marathon</th><th>Marathon range</th><th>Efficiency</th><th>Longest run</th></tr>' +
+      rows.slice().reverse().map(function (x) {
+        return '<tr><td>' + prettyDate(x.date, true) + '</td><td>' + hmm(+x.half_min) + '</td><td>' + hmm(+x.half_low_min) + '\u2013' + hmm(+x.half_high_min) +
+          '</td><td>' + hmm(+x.full_min) + '</td><td>' + hmm(+x.full_low_min) + '\u2013' + hmm(+x.full_high_min) + '</td><td>' + (+x.ef_change_pct).toFixed(1) +
+          '%</td><td>' + (+x.longest_mi).toFixed(1) + ' mi</td></tr>';
+      }).join('') + '</table>';
+    return section('forecast', 'Race forecasts', 'Finish-time forecasts with honest ranges. They tighten as race day nears and as you log long runs.',
+      '<div class="ptiles">' + cards + '</div><p class="muted small">' + esc(basis) + '</p>' +
+      '<div class="pchart-label">How the forecast has moved</div>' + seg + chart, table);
+  }
+
   function runTrend(m) {
     if (!m.runs.length) return '';
     var kinds = [['run', 'Runs'], ['walk', 'Walks'], ['all', 'Both']];
@@ -580,7 +626,7 @@
   function draw() {
     if (!root) return;
     if (!model.sessions.length && !model.runs.length) { root.innerHTML = '<p class="muted">No workouts yet.</p>'; return; }
-    root.innerHTML = tiles(model) + comingUp(model) + calendar(model) + weekly(model) + readiness(model) + runTrend(model) + paddling(model) + keyLifts(model) + trend(model) + history(model) +
+    root.innerHTML = tiles(model) + comingUp(model) + calendar(model) + weekly(model) + readiness(model) + forecasts(model) + runTrend(model) + paddling(model) + keyLifts(model) + trend(model) + history(model) +
       '<div id="ptip" class="ptip hidden"></div>';
   }
 
@@ -595,6 +641,7 @@
       else if (a === 'runKind') ui.runKind = v;
       else if (a === 'runWhere') ui.runWhere = v;
       else if (a === 'ready') ui.ready = v;
+      else if (a === 'race') ui.race = v;
       else if (a === 'paddle') ui.paddleOpen = !ui.paddleOpen;
       else if (a === 'hist') { ui.hist = v; ui.histLimit = 25; }
       else if (a === 'more') ui.histLimit += 25;
@@ -634,13 +681,14 @@
   }
 
   window.LionProgress = {
-    render: function (container, liftsCsv, runsCsv, paddlesCsv, modelCsv, modelFit, suggestions) {
+    render: function (container, liftsCsv, runsCsv, paddlesCsv, modelCsv, modelFit, suggestions, forecastCsv) {
       model = buildModel(liftsCsv ? parseCsv(liftsCsv) : []);
       model.runs = runsCsv ? parseRuns(parseCsv(runsCsv)) : [];
       model.paddles = paddlesCsv ? parsePaddles(parseCsv(paddlesCsv)) : [];
       model.daily = modelCsv ? parseModel(parseCsv(modelCsv)) : [];
       model.fit = modelFit || null;
       model.sug = suggestions || null;
+      model.forecast = forecastCsv ? parseCsv(forecastCsv) : [];
       if (root !== container) { root = container; bind(container); }
       draw();
     },

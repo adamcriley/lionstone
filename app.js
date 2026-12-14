@@ -14,12 +14,12 @@
   var KEYS = {
     config: 'ls.config', routines: 'ls.routines', recent: 'ls.recent',
     current: 'ls.current', outbox: 'ls.outbox', lastSync: 'ls.lastSync', lastDone: 'ls.lastDone',
-    summary: 'ls.summary', runs: 'ls.runs', paddles: 'ls.paddles', model: 'ls.model', modelFit: 'ls.modelFit', suggestions: 'ls.suggestions'
+    summary: 'ls.summary', runs: 'ls.runs', paddles: 'ls.paddles', model: 'ls.model', modelFit: 'ls.modelFit', suggestions: 'ls.suggestions', forecast: 'ls.forecast'
   };
   var DEFAULT_CONFIG = { token: '', owner: 'adamcriley', repo: 'training-logs', branch: 'main', rest: 90 };
   var DAYS = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
   var RECENT_FILES = 8;
-  var APP_VERSION = 9; // keep in step with ?v= in index.html and CACHE in sw.js
+  var APP_VERSION = 10; // keep in step with ?v= in index.html and CACHE in sw.js
 
   var app = document.getElementById('app');
   var restEl = document.getElementById('rest');
@@ -42,6 +42,7 @@
     model: load(KEYS.model, null),
     modelFit: load(KEYS.modelFit, null),
     suggestions: load(KEYS.suggestions, null),
+    forecast: load(KEYS.forecast, null),
     syncing: false,
     message: '',
     restEnd: null,
@@ -150,6 +151,8 @@
       if (fit) { state.modelFit = fit; save(KEYS.modelFit, fit); }
       var sug = await ghJson('summary/suggestions.json');
       if (sug) { state.suggestions = sug; save(KEYS.suggestions, sug); }
+      var fc = await gh('GET', 'summary/forecast.csv');
+      if (fc) { state.forecast = b64decode(fc.content); save(KEYS.forecast, state.forecast); }
       state.routines = routines; save(KEYS.routines, routines);
       state.recent = recent; save(KEYS.recent, recent);
       state.lastSync = new Date().toISOString(); save(KEYS.lastSync, state.lastSync);
@@ -584,7 +587,7 @@
     else html = renderHome();
     app.innerHTML = html;
     var pr = document.getElementById('progress-root');
-    if (pr) window.LionProgress.render(pr, state.summary, state.runs, state.paddles, state.model, state.modelFit, state.suggestions);
+    if (pr) window.LionProgress.render(pr, state.summary, state.runs, state.paddles, state.model, state.modelFit, state.suggestions, state.forecast);
   }
 
   /* ---------- events ---------- */
