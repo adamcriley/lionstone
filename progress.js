@@ -11,7 +11,7 @@
   var C = { mark: '#c19a5b', grid: '#2c271c', axis: '#9b917e', surface: '#17150f', text: '#efe6d4' };
 
   var ui = { exercise: null, metric: 'top', open: {}, showTable: {}, runMetric: 'pace', runKind: 'run', runWhere: 'all',
-    hist: 'all', histLimit: 25, paddleOpen: false, ready: 'form', race: 'half' };
+    hist: 'all', histLimit: 25, paddleOpen: false, ready: 'form', race: 'half', rec: 'rhr' };
   var WALK_PACE = 15; // min/mi, same threshold as scripts/build_summary.py
 
   /* ---------- data ---------- */
@@ -181,8 +181,9 @@
     var vals = points.map(function (p) { return p.value; });
     var x0 = Math.min.apply(null, xs), x1 = Math.max.apply(null, xs);
     if (x1 - x0 < 14 * DAY) { x0 -= 7 * DAY; x1 += 7 * DAY; }
-    var vmin = Math.min.apply(null, vals), vmax = Math.max.apply(null, vals);
-    var ticks = tickRange(o.zero ? 0 : vmin < 0 ? vmin * 1.08 : vmin * 0.92, vmax, 4);
+    var allv = vals.concat((o.raw || []).map(function (p) { return p.value; }));
+    var vmin = Math.min.apply(null, allv), vmax = Math.max.apply(null, allv);
+    var ticks = o.tight ? tickRange(vmin - 1, vmax + 1, 4) : tickRange(o.zero ? 0 : vmin < 0 ? vmin * 1.08 : vmin * 0.92, vmax, 4);
     var lo = ticks[0], hi = ticks[ticks.length - 1];
     var x = function (t) { return L + (W - L - R) * (t - x0) / (x1 - x0); };
     var y = function (v) {
@@ -214,6 +215,10 @@
     points.forEach(function (p, i) {
       var gap = i > 0 && xs[i] - xs[i - 1] > 35 * DAY;
       path += (i === 0 || gap ? 'M' : 'L') + x(xs[i]).toFixed(1) + ' ' + y(p.value).toFixed(1);
+    });
+    (o.raw || []).forEach(function (p) {
+      var t = toDate(p.date).getTime();
+      if (t >= x0 && t <= x1 && p.value >= lo && p.value <= hi) s += '<circle cx="' + x(t).toFixed(1) + '" cy="' + y(p.value).toFixed(1) + '" r="3" fill="' + C.axis + '" opacity="0.45"/>';
     });
     s += '<path d="' + path + '" fill="none" stroke="' + C.mark + '" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>';
     points.forEach(function (p, i) {
@@ -395,13 +400,15 @@
       var when = '<span class="sug-date">' + (d.date === today ? 'Today' : d.weekday + ' ' + prettyDate(d.date)) + '</span>';
       var tag = d.optional ? '<span class="sug-tag">optional</span>' : '';
       if (d.kind === 'lift') {
-        return '<div class="sug sug-lift">' + when + '<div><span class="kind lift"></span>' + esc(d.routine) + ' lift' + tag + '</div></div>';
+        return '<div class="sug sug-lift">' + when + '<div><span class="kind lift"></span>' + esc(d.routine) + ' lift' + tag +
+          (d.fuel ? '<div class="sug-fuel">' + esc(d.fuel) + '</div>' : '') + '</div></div>';
       }
       var wp = d.workout_pace ? ' (' + d.workout_pace.pace_text + ' /mi \u00b7 ' + d.workout_pace.speed_text + ' mph)' : '';
       return '<div class="sug">' + when + '<div><div class="sug-title"><span class="kind run"></span>' + esc(d.title) + tag + '</div>' +
         '<div class="sug-main">' + esc(runSpec(d)) + '</div>' +
         '<div class="sug-sub">~' + fmtMin(d.est_min) + (d.workout ? ' \u00b7 ' + esc(d.workout + wp) : '') + '</div>' +
-        (d.why && d.why !== lastWhy ? '<div class="sug-why">' + esc(lastWhy = d.why) + '</div>' : '') + '</div></div>';
+        (d.why && d.why !== lastWhy ? '<div class="sug-why">' + esc(lastWhy = d.why) + '</div>' : '') +
+        (d.fuel ? '<div class="sug-fuel">' + esc(d.fuel) + '</div>' : '') + '</div></div>';
     }).join('');
     var stale = s.generated < isoOf(addDays(toDate(today).getTime(), -2)) ? ' Built ' + prettyDate(s.generated) + '; sync to refresh.' : '';
     var ep = s.easy_pace ? 'Easy pace ' + s.easy_pace.pace_text + ' /mi (' + s.easy_pace.speed_text + ' mph), from the ' + s.easy_pace.source + '.' : '';
@@ -453,6 +460,142 @@
     return section('forecast', 'Race forecasts', 'Finish-time forecasts with honest ranges. They tighten as race day nears and as you log long runs.',
       '<div class="ptiles">' + cards + '</div><p class="muted small">' + esc(basis) + '</p>' +
       '<div class="pchart-label">How the forecast has moved</div>' + seg + chart, table);
+  }
+
+  // Body & fuel from summary/body_daily.csv (built by scripts/body.py from the Lose It! Shortcut).
+  function bodyFuel(m) {
+    var rows = (m.body || []).map(function (x) {
+      return { date: x.date, w: numOr(x.weight_lbs), trend: numOr(x.trend_weight_lbs), kcal: numOr(x.kcal_in), protein: numOr(x.protein_g),
+        carbs: numOr(x.carbs_g), garmin: numOr(x.garmin_kcal), maint: numOr(x.est_maintenance_kcal), lo: numOr(x.maintenance_low_kcal),
+        hi: numOr(x.maintenance_high_kcal), days: numOr(x.maintenance_days), target: numOr(x.protein_target_g), waist: numOr(x.waist_in) };
+    });
+    if (!rows.length) {
+      return '<section class="psec pcollapsed"><h3>Body &amp; fuel</h3><div class="psub" style="margin-bottom:0">No Lose It! data yet. ' +
+        'Once the iPhone Shortcut is set up, trend weight, calories and estimated maintenance show here.</div></section>';
+    }
+    var lastOf = function (k) { for (var i = rows.length - 1; i >= 0; i--) if (rows[i][k] !== null) return rows[i]; return null; };
+    var avg7 = function (k) {
+      var v = rows.slice(-7).map(function (r) { return r[k]; }).filter(function (x) { return x !== null; });
+      return v.length ? v.reduce(function (a, x) { return a + x; }, 0) / v.length : null;
+    };
+    var lt = lastOf('trend'), lm = lastOf('maint'), lp = lastOf('target');
+    var wkAgo = rows.length > 7 ? rows[rows.length - 8].trend : null;
+    var chg = lt && wkAgo !== null ? lt.trend - wkAgo : null;
+    var kc = avg7('kcal'), pr = avg7('protein'), gm = avg7('garmin');
+    var waists = rows.filter(function (r) { return r.waist !== null; }), lw = waists.length ? waists[waists.length - 1] : null;
+    var firstW = waists.length > 1 ? waists[0] : null;
+    var t = [
+      ['Trend weight', lt ? lt.trend.toFixed(1) + ' lb' : '\u2014', chg !== null ? (chg >= 0 ? '+' : '\u2212') + Math.abs(chg).toFixed(1) + ' lb over 7 days' : ''],
+      ['Est. maintenance', lm ? fmt(lm.maint) + ' kcal' : '\u2014', lm ? fmt(lm.lo) + '\u2013' + fmt(lm.hi) + ', from ' + lm.days + ' logged days' : 'Needs ~3 weeks of logging'],
+      ['Calories, 7-day average', kc !== null ? fmt(kc) : '\u2014', gm !== null ? 'Garmin estimate ' + fmt(gm) + ' burned' : (lm && kc !== null ? (kc >= lm.maint ? '+' : '\u2212') + fmt(Math.abs(kc - lm.maint)) + ' kcal vs maintenance' : '')],
+      ['Protein, 7-day average', pr !== null ? fmt(pr) + ' g' : '\u2014', lp ? 'target about ' + fmt(lp.target) + ' g' : ''],
+      ['Waist', lw ? lw.waist.toFixed(1) + ' in' : '\u2014', lw ? (firstW ? (lw.waist >= firstW.waist ? '+' : '\u2212') + Math.abs(lw.waist - firstW.waist).toFixed(1) + ' in since ' + prettyDate(firstW.date) : 'measured ' + prettyDate(lw.date)) : 'Measure every week or two']
+    ];
+    var tilesHtml = '<div class="ptiles">' + t.map(function (x) {
+      return '<div class="ptile"><div class="k">' + esc(x[0]) + '</div><div class="v">' + esc(x[1]) + '</div><div class="d">' + esc(x[2]) + '</div></div>';
+    }).join('') + '</div>';
+    var trendPts = rows.filter(function (r) { return r.trend !== null; }).map(function (r) {
+      return { date: r.date, value: r.trend, tip: prettyDate(r.date, true) + '\nTrend ' + r.trend.toFixed(1) + ' lb' + (r.w !== null ? '\nWeigh-in ' + r.w.toFixed(1) + ' lb' : '') };
+    });
+    var raw = rows.filter(function (r) { return r.w !== null; }).map(function (r) { return { date: r.date, value: r.w }; });
+    var weightChart = trendPts.length < 2 ? '<p class="muted small">The trend line starts after a couple of weigh-ins.</p>' :
+      lineChart(trendPts, { aria: 'Trend weight', dots: false, raw: raw, tight: true, fmt: function (v) { return v.toFixed(0); }, endLabel: function (v) { return v.toFixed(1); } });
+    var byWeek = {}, order = [];
+    rows.forEach(function (r) {
+      var k = mondayOf(r.date), w = byWeek[k];
+      if (!w) { w = byWeek[k] = { t: k, kcal: [], protein: [], maint: null }; order.push(k); }
+      if (r.kcal !== null) w.kcal.push(r.kcal);
+      if (r.protein !== null) w.protein.push(r.protein);
+      if (r.maint !== null) w.maint = r.maint;
+    });
+    var mean = function (a) { return a.length ? a.reduce(function (s, x) { return s + x; }, 0) / a.length : 0; };
+    var weeks = order.map(function (k) { return byWeek[k]; }).slice(-16);
+    var label = function (w) { var d = new Date(w.t); return MONTHS[d.getMonth()] + ' ' + d.getDate(); };
+    var cols = weeks.map(function (w) {
+      return { label: label(w), value: mean(w.kcal), tip: 'Week of ' + label(w) + '\nAverage ' + fmt(mean(w.kcal)) + ' kcal (' + w.kcal.length + ' days logged)' +
+        (w.maint ? '\nEst. maintenance ' + fmt(w.maint) : '') };
+    });
+    var notes = ((m.sug && m.sug.body_notes) || []).map(function (n) { return '<p class="muted small">' + esc(n) + '</p>'; }).join('');
+    var table = '<table class="ptable"><tr><th>Week of</th><th>Days logged</th><th>Avg kcal</th><th>Est. maintenance</th><th>Avg protein</th></tr>' +
+      weeks.slice().reverse().map(function (w) {
+        return '<tr><td>' + label(w) + '</td><td>' + w.kcal.length + '</td><td>' + (w.kcal.length ? fmt(mean(w.kcal)) : '\u2014') + '</td><td>' +
+          (w.maint ? fmt(w.maint) : '\u2014') + '</td><td>' + (w.protein.length ? fmt(mean(w.protein)) + ' g' : '\u2014') + '</td></tr>';
+      }).join('') + '</table>';
+    return section('body', 'Body & fuel', 'From Lose It! via Apple Health. Trend weight smooths out day-to-day water swings; gray dots are the daily weigh-ins.',
+      tilesHtml + notes + '<div class="pchart-label">Trend weight (lb)</div>' + weightChart +
+      '<div class="pchart-label">Average daily calories by week</div>' + columnChart(cols, { aria: 'Average daily calories by week' }) +
+      '<p class="muted small">Maintenance is worked out from what you logged and how your trend weight moved (about 3,500 kcal per lb). Days you didn\'t log, or logged low, pull it down, so read it as a range.</p>', table);
+  }
+
+  function rollMean(vals, n, minN) {
+    return vals.map(function (_, i) {
+      var w = vals.slice(Math.max(0, i - n + 1), i + 1).filter(function (v) { return v !== null; });
+      return w.length >= minN ? w.reduce(function (a, v) { return a + v; }, 0) / w.length : null;
+    });
+  }
+  function recovery(m) {
+    var rows = (m.wellness || []).map(function (x) {
+      return { date: x.date, rhr: numOr(x.resting_hr), base: numOr(x.resting_hr_baseline), hrv: numOr(x.hrv_ms), lo: numOr(x.hrv_baseline_low),
+        hi: numOr(x.hrv_baseline_high), own: numOr(x.hrv_own_baseline), sleep: numOr(x.sleep_h), sleep7: numOr(x.sleep_7d_h) };
+    });
+    var checks = Object.keys(m.checks || {}).sort().map(function (k) { return m.checks[k]; });
+    var notes = ((m.sug && m.sug.recovery_notes) || []).concat((m.sug && m.sug.checkin_notes) || []);
+    if (!rows.length && !checks.length) {
+      return '<section class="psec pcollapsed"><h3>Recovery</h3><div class="psub" style="margin-bottom:0">No watch data yet. Wear the watch overnight: ' +
+        'resting heart rate, HRV and sleep show here after the next sync. Garmin needs about 3 weeks of nights to learn your usual HRV range.</div></section>';
+    }
+    var lastN = function (k, n) {
+      var v = rows.slice(-n).map(function (r) { return r[k]; }).filter(function (x) { return x !== null; });
+      return v.length ? v.reduce(function (a, x) { return a + x; }, 0) / v.length : null;
+    };
+    var lastOf = function (k) { for (var i = rows.length - 1; i >= 0; i--) if (rows[i][k] !== null) return rows[i]; return null; };
+    var rhr3 = lastN('rhr', 3), hrv3 = lastN('hrv', 3), lb = lastOf('base'), lr = lastOf('lo'), lo = lastOf('own'), ls = lastOf('sleep7'), ln = lastOf('sleep');
+    var lc = checks.length ? checks[checks.length - 1] : null;
+    var ckText = function (c) { return c.areas.length ? c.areas.map(function (a) { return a.area + ' ' + a.level + '/10'; }).join(', ') : 'All good'; };
+    var t = [
+      ['Resting HR, last 3 days', rhr3 !== null ? fmt(rhr3) + ' bpm' : '\u2014',
+        lb && rhr3 !== null ? (rhr3 >= lb.base ? '+' : '\u2212') + fmt(Math.abs(rhr3 - lb.base)) + ' vs your usual ' + fmt(lb.base) : 'Your usual builds after 2 weeks'],
+      ['Overnight HRV, last 3', hrv3 !== null ? fmt(hrv3) + ' ms' : '\u2014',
+        lr ? 'usual range ' + fmt(lr.lo) + '\u2013' + fmt(lr.hi) + ' ms' : lo ? 'usual about ' + fmt(lo.own) + ' ms' : 'Usual range builds over ~3 weeks'],
+      ['Sleep, 7-day average', ls ? ls.sleep7.toFixed(1) + ' h' : '\u2014', ln ? 'last night ' + ln.sleep.toFixed(1) + ' h' : ''],
+      ['Body check', lc ? ckText(lc) : '\u2014', lc ? prettyDate(lc.date) : 'Tap Body check on the Train screen']
+    ];
+    var tilesHtml = '<div class="ptiles">' + t.map(function (x) {
+      return '<div class="ptile"><div class="k">' + esc(x[0]) + '</div><div class="v' + (x[1].length > 12 ? ' small-v' : '') + '">' + esc(x[1]) + '</div><div class="d">' + esc(x[2]) + '</div></div>';
+    }).join('') + '</div>';
+    var opts = { rhr: ['Resting HR', 'bpm', 'rhr', 0], hrv: ['HRV', 'ms', 'hrv', 0], sleep: ['Sleep', 'hours', 'sleep', 1] };
+    var M = ui.rec, o = opts[M];
+    var avg = rollMean(rows.map(function (r) { return r[o[2]]; }), 7, 3);
+    var pts = [];
+    rows.forEach(function (r, i) {
+      if (avg[i] === null) return;
+      pts.push({ date: r.date, value: avg[i], tip: prettyDate(r.date, true) + '\n7-day average ' + avg[i].toFixed(o[3]) + ' ' + o[1] +
+        (r[o[2]] !== null ? '\nThat day ' + r[o[2]].toFixed(o[3]) + ' ' + o[1] : '') + (M === 'rhr' && r.base !== null ? '\nUsual ' + fmt(r.base) : '') +
+        (M === 'hrv' && r.lo !== null ? '\nUsual range ' + fmt(r.lo) + '\u2013' + fmt(r.hi) : '') });
+    });
+    var raw = rows.filter(function (r) { return r[o[2]] !== null; }).map(function (r) { return { date: r.date, value: r[o[2]] }; });
+    var seg = '<div class="pcontrols"><div class="seg">' + Object.keys(opts).map(function (k) {
+      return '<button class="' + (M === k ? 'on' : '') + '" data-pa="rec" data-v="' + k + '">' + opts[k][0] + '</button>';
+    }).join('') + '</div></div>';
+    var chart = pts.length < 2 ? '<p class="muted small">The line starts after a few nights of wearing the watch.</p>' :
+      lineChart(pts, { aria: o[0] + ', 7-day average', dots: false, raw: raw, tight: true, fmt: function (v) { return v.toFixed(o[3]); },
+        endLabel: function (v) { return v.toFixed(o[3]); } });
+    var recent = checks.slice(-14).reverse();
+    var checkList = recent.length ? '<div class="pchart-label">Body checks</div><div class="chk-list">' + recent.map(function (c) {
+      var top = c.areas.reduce(function (a, x) { return Math.max(a, x.level); }, 0);
+      return '<div class="chk-li"><span class="muted">' + prettyDate(c.date) + '</span><span class="' + (top >= 4 ? 'warn' : '') + '">' + esc(ckText(c)) + '</span></div>';
+    }).join('') + '</div>' : '';
+    var byDate = {};
+    checks.forEach(function (c) { byDate[c.date] = c; });
+    var table = '<table class="ptable"><tr><th>Date</th><th>Resting HR</th><th>HRV</th><th>Sleep</th><th>Body check</th></tr>' +
+      rows.slice(-60).reverse().map(function (r) {
+        var c = byDate[r.date];
+        return '<tr><td>' + prettyDate(r.date) + '</td><td>' + (r.rhr !== null ? fmt(r.rhr) : '\u2014') + '</td><td>' + (r.hrv !== null ? fmt(r.hrv) + ' ms' : '\u2014') +
+          '</td><td>' + (r.sleep !== null ? r.sleep.toFixed(1) + ' h' : '\u2014') + '</td><td>' + (c ? esc(ckText(c)) : '') + '</td></tr>';
+      }).join('') + '</table>';
+    return section('recovery', 'Recovery', 'From the watch worn overnight, plus your body checks. Resting HR up or HRV down for a few days in a row usually means recovery is behind, so the run suggestions ease off.',
+      tilesHtml + notes.map(function (n) { return '<p class="muted small">' + esc(n) + '</p>'; }).join('') + seg +
+      '<div class="pchart-label">' + o[0] + ' (' + o[1] + '), 7-day average; gray dots are single days</div>' + chart + checkList, table);
   }
 
   function runTrend(m) {
@@ -626,7 +769,7 @@
   function draw() {
     if (!root) return;
     if (!model.sessions.length && !model.runs.length) { root.innerHTML = '<p class="muted">No workouts yet.</p>'; return; }
-    root.innerHTML = tiles(model) + comingUp(model) + calendar(model) + weekly(model) + readiness(model) + forecasts(model) + runTrend(model) + paddling(model) + keyLifts(model) + trend(model) + history(model) +
+    root.innerHTML = tiles(model) + comingUp(model) + calendar(model) + weekly(model) + readiness(model) + recovery(model) + forecasts(model) + bodyFuel(model) + runTrend(model) + paddling(model) + keyLifts(model) + trend(model) + history(model) +
       '<div id="ptip" class="ptip hidden"></div>';
   }
 
@@ -642,6 +785,7 @@
       else if (a === 'runWhere') ui.runWhere = v;
       else if (a === 'ready') ui.ready = v;
       else if (a === 'race') ui.race = v;
+      else if (a === 'rec') ui.rec = v;
       else if (a === 'paddle') ui.paddleOpen = !ui.paddleOpen;
       else if (a === 'hist') { ui.hist = v; ui.histLimit = 25; }
       else if (a === 'more') ui.histLimit += 25;
@@ -681,7 +825,7 @@
   }
 
   window.LionProgress = {
-    render: function (container, liftsCsv, runsCsv, paddlesCsv, modelCsv, modelFit, suggestions, forecastCsv) {
+    render: function (container, liftsCsv, runsCsv, paddlesCsv, modelCsv, modelFit, suggestions, forecastCsv, bodyCsv, wellnessCsv, checks) {
       model = buildModel(liftsCsv ? parseCsv(liftsCsv) : []);
       model.runs = runsCsv ? parseRuns(parseCsv(runsCsv)) : [];
       model.paddles = paddlesCsv ? parsePaddles(parseCsv(paddlesCsv)) : [];
@@ -689,6 +833,9 @@
       model.fit = modelFit || null;
       model.sug = suggestions || null;
       model.forecast = forecastCsv ? parseCsv(forecastCsv) : [];
+      model.body = bodyCsv ? parseCsv(bodyCsv) : [];
+      model.wellness = wellnessCsv ? parseCsv(wellnessCsv) : [];
+      model.checks = checks || {};
       if (root !== container) { root = container; bind(container); }
       draw();
     },

@@ -6,6 +6,7 @@
  * Data lives in a private GitHub repo (default adamcriley/training-logs):
  *   reads   app/routines.json and the newest lifting/*.json files
  *   writes  lifting/YYYY-MM-DD.json when a workout is finished
+ *           checkins/YYYY-MM-DD.json for the daily body check (saving again the same day replaces it)
  * Everything is mirrored in localStorage so the app works with no signal.
  */
 (function () {
@@ -14,12 +15,13 @@
   var KEYS = {
     config: 'ls.config', routines: 'ls.routines', recent: 'ls.recent',
     current: 'ls.current', outbox: 'ls.outbox', lastSync: 'ls.lastSync', lastDone: 'ls.lastDone',
-    summary: 'ls.summary', runs: 'ls.runs', paddles: 'ls.paddles', model: 'ls.model', modelFit: 'ls.modelFit', suggestions: 'ls.suggestions', forecast: 'ls.forecast'
+    summary: 'ls.summary', runs: 'ls.runs', paddles: 'ls.paddles', model: 'ls.model', modelFit: 'ls.modelFit', suggestions: 'ls.suggestions', forecast: 'ls.forecast', body: 'ls.body',
+    wellness: 'ls.wellness', checks: 'ls.checks', checkOut: 'ls.checkOut'
   };
   var DEFAULT_CONFIG = { token: '', owner: 'adamcriley', repo: 'training-logs', branch: 'main', rest: 90 };
   var DAYS = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
   var RECENT_FILES = 8;
-  var APP_VERSION = 10; // keep in step with ?v= in index.html and CACHE in sw.js
+  var APP_VERSION = 12; // keep in step with ?v= in index.html and CACHE in sw.js
 
   var app = document.getElementById('app');
   var restEl = document.getElementById('rest');
@@ -43,6 +45,11 @@
     modelFit: load(KEYS.modelFit, null),
     suggestions: load(KEYS.suggestions, null),
     forecast: load(KEYS.forecast, null),
+    body: load(KEYS.body, null),
+    wellness: load(KEYS.wellness, null),
+    checks: load(KEYS.checks, {}),      // date -> body check, last 60 days
+    checkOut: load(KEYS.checkOut, []),  // body checks waiting to upload
+    checkDraft: null,
     syncing: false,
     message: '',
     restEnd: null,
@@ -153,6 +160,12 @@
       if (sug) { state.suggestions = sug; save(KEYS.suggestions, sug); }
       var fc = await gh('GET', 'summary/forecast.csv');
       if (fc) { state.forecast = b64decode(fc.content); save(KEYS.forecast, state.forecast); }
+      var bd = await gh('GET', 'summary/body_daily.csv');
+      if (bd) { state.body = b64decode(bd.content); save(KEYS.body, state.body); }
+      var wl = await gh('GET', 'summary/wellness_daily.csv');
+      if (wl) { state.wellness = b64decode(wl.content); save(KEYS.wellness, state.wellness); }
+      var ck = await gh('GET', 'summary/checkins.csv');
+      if (ck) mergeChecks(b64decode(ck.content));
       state.routines = routines; save(KEYS.routines, routines);
       state.recent = recent; save(KEYS.recent, recent);
       state.lastSync = new Date().toISOString(); save(KEYS.lastSync, state.lastSync);
@@ -173,7 +186,7 @@
     return flushing;
   }
   async function doFlush() {
-    if (!state.outbox.length || !state.config || !state.config.token) return;
+    if ((!state.outbox.length && !state.checkOut.length) || !state.config || !state.config.token) return;
     var remaining = [];
     for (var i = 0; i < state.outbox.length; i++) {
       var w = state.outbox[i];
@@ -188,6 +201,19 @@
       }
     }
     state.outbox = remaining; save(KEYS.outbox, remaining);
+    var keep = [];
+    for (var j = 0; j < state.checkOut.length; j++) {
+      try { await uploadCheck(state.checkOut[j]); } catch (e) { keep.push(state.checkOut[j]); state.message = 'Body check not uploaded yet: ' + e.message; }
+    }
+    state.checkOut = keep; save(KEYS.checkOut, keep);
+  }
+
+  async function uploadCheck(ck) {
+    var path = 'checkins/' + ck.date + '.json';
+    var existing = await gh('GET', path);
+    var body = { message: 'Body check ' + ck.date + ' (iPad)', content: b64encode(JSON.stringify(ck, null, 2) + '\n'), branch: state.config.branch };
+    if (existing) body.sha = existing.sha;
+    return gh('PUT', path, body);
   }
 
   async function uploadWorkout(w) {
@@ -201,6 +227,92 @@
       if (prior.id && prior.id === w.id) { body.sha = existing.sha; return gh('PUT', path, body); }
     }
     throw new Error('too many workouts on ' + w.date);
+  }
+
+  /* ---------- body check ---------- */
+  // Rules come from model/rules.json via suggestions.json; these defaults cover the first sync.
+  var CHECK_DEFAULT = { areas: ['Hip', 'Back', 'Knee', 'Ankle / foot', 'Calf / shin', 'Hamstring', 'Shoulder', 'Neck', 'Other'],
+    swap_level: 4, see_someone_level: 7 };
+  function checkRules() {
+    var r = state.suggestions && state.suggestions.body_check_rules;
+    return r && r.areas ? r : CHECK_DEFAULT;
+  }
+  function checkText(ck) {
+    return ck.areas.length ? ck.areas.map(function (a) { return a.area + ' ' + a.level + '/10'; }).join(' \u00b7 ') : 'All good';
+  }
+  function keepRecentChecks() {
+    var cut = dayIso(addDays(new Date(), -60));
+    Object.keys(state.checks).forEach(function (k) { if (k < cut) delete state.checks[k]; });
+    save(KEYS.checks, state.checks);
+  }
+  // Checks from summary/checkins.csv (e.g. saved on another device); ones still waiting to upload win.
+  function mergeChecks(text) {
+    var pending = {}, byDay = {};
+    state.checkOut.forEach(function (c) { pending[c.date] = true; });
+    csvRows(text).forEach(function (r) {
+      var c = byDay[r.date] = byDay[r.date] || { date: r.date, areas: [] };
+      if (r.area) c.areas.push({ area: r.area, level: +r.level });
+    });
+    Object.keys(byDay).forEach(function (k) { if (!pending[k]) state.checks[k] = byDay[k]; });
+    keepRecentChecks();
+  }
+  function saveCheck(areas) {
+    var now = new Date(), today = dayIso(now);
+    var ck = { date: today, time: localIso(now).slice(11), areas: areas, source: 'ipad' };
+    state.checks[today] = ck; keepRecentChecks();
+    state.checkOut = state.checkOut.filter(function (c) { return c.date !== today; }).concat([ck]);
+    save(KEYS.checkOut, state.checkOut);
+    state.checkDraft = null;
+    render();
+    flushOutbox().then(render);
+  }
+  // What today's check means for a day's plan. when = 'today' or 'tomorrow'. Never "push through".
+  function checkAdvice(ck, p, when) {
+    if (!ck || !ck.areas.length) return null;
+    var r = checkRules();
+    var top = ck.areas.reduce(function (a, x) { return x.level > a.level ? x : a; }, ck.areas[0]);
+    var L = top.level, floor = L >= r.swap_level ? r.swap_level : 1;
+    var what = ck.areas.filter(function (x) { return x.level >= floor; }).map(function (x) { return x.area + ' ' + x.level + '/10'; }).join(', ');
+    var isRun = p && p.kind === 'run', isLift = p && p.kind === 'lift';
+    if (when === 'tomorrow') {
+      return L >= r.swap_level ? { cls: 'warn', text: 'Today: ' + what + '. Do a body check tomorrow morning before deciding on this ' + (isLift ? 'lift' : 'run') + '.' } : null;
+    }
+    var text;
+    if (L >= r.see_someone_level) text = what + ': rest it today, and get it looked at by a doctor or physical therapist before running on it.';
+    else if (L >= r.swap_level) text = what + (isRun ? ': walk or rest instead of this run. Run another day, once it feels fine.' :
+      isLift ? ': skip or lighten anything that loads it today.' : ': take it easy today.');
+    else text = what + ': go by feel, and stop if it gets worse.';
+    return { cls: L >= r.swap_level ? 'warn' : 'mild', text: text };
+  }
+  function renderCheck(today) {
+    var ck = state.checks[today], dr = state.checkDraft, r = checkRules();
+    var out = '<div class="chk">';
+    if (dr) {
+      var names = r.areas.filter(function (a) { return a !== 'Other'; });
+      dr.forEach(function (x) { if (names.indexOf(x.area) < 0) names.push(x.area); });
+      out += '<div class="chk-head">What\'s bothering you?</div><div class="chk-areas">' + names.concat(['Other\u2026']).map(function (a) {
+        var on = dr.some(function (x) { return x.area === a; });
+        return '<button class="chip' + (on ? ' on' : '') + '" data-action="chk-area" data-a="' + esc(a) + '">' + esc(a) + '</button>';
+      }).join('') + '</div>';
+      dr.forEach(function (x) {
+        out += '<div class="chk-row"><div class="chk-name">' + esc(x.area) + '</div><div class="chk-levels">';
+        for (var i = 1; i <= 10; i++) {
+          out += '<button class="lvl' + (x.level === i ? ' on' : '') + (i >= r.see_someone_level ? ' hi' : i >= r.swap_level ? ' mid' : '') +
+            '" data-action="chk-level" data-a="' + esc(x.area) + '" data-l="' + i + '">' + i + '</button>';
+        }
+        out += '</div></div>';
+      });
+      out += (dr.length ? '<div class="chk-hint">1\u20133 noticeable \u00b7 4\u20136 changes how you move \u00b7 7+ hard to ignore</div>' : '') +
+        '<div class="row-buttons"><button class="primary" data-action="chk-save">' + (dr.length ? 'Save' : 'Save as all good') + '</button>' +
+        '<button class="ghost" data-action="chk-cancel">Cancel</button></div>';
+    } else if (ck) {
+      out += '<div class="chk-done"><div class="grow"><span class="muted">Body check</span> ' + esc(checkText(ck)) + '</div>' +
+        '<button class="ghost small" data-action="chk-edit">Change</button></div>';
+    } else {
+      out += '<div class="chk-head">Body check</div><div class="chk-sub">Anything bothering you today?</div>' +
+        '<div class="row-buttons"><button data-action="chk-good">All good</button><button data-action="chk-edit">Something\'s bothering me</button></div>';
+    }
+    return out + '</div>';
   }
 
   /* ---------- history ---------- */
@@ -449,7 +561,7 @@
         '" data-action="day" data-d="' + d.iso + '"><div class="wk-dow">' + SHORT_DAYS[d.date.getDay()] + '</div><div class="wk-n">' + d.date.getDate() + '</div>' +
         what + '<div class="wk-done">' + (isDone(d) ? '\u2713' : d.done.length ? '\u2022' : '') + '</div></button>';
     });
-    out += '</div>' + renderDayDetail(days.filter(function (d) { return d.iso === state.selDay; })[0], today);
+    out += '</div>' + (state.selDay === today ? renderCheck(today) : '') + renderDayDetail(days.filter(function (d) { return d.iso === state.selDay; })[0], today);
     var s = state.suggestions;
     if (s && s.generated && s.generated < dayIso(addDays(new Date(), -2))) {
       out += '<p class="note">Suggestions were built ' + prettyDate(s.generated) + '. Tap Sync now to refresh.</p>';
@@ -463,18 +575,22 @@
     var p = d.plan, out = '<div class="day-card">';
     var when = DAYS[d.date.getDay()] + ', ' + prettyDate(d.iso) + (d.iso === today ? '<span class="tag">TODAY</span>' : '');
     out += '<div class="day-when">' + when + (p && p.optional ? '<span class="opt-tag">optional</span>' : '') + '</div>';
+    var adv = d.iso === today ? checkAdvice(state.checks[today], p, 'today') :
+      d.iso === dayIso(addDays(new Date(), 1)) ? checkAdvice(state.checks[today], p, 'tomorrow') : null;
+    if (adv) out += '<div class="day-check ' + adv.cls + '">' + esc(adv.text) + '</div>';
     d.done.forEach(function (x) { out += '<div class="day-done">\u2713 Done: ' + esc(doneLine(x)) + '</div>'; });
     if (!p) {
       out += '<div class="day-title">Rest day</div>';
     } else if (p.kind === 'lift') {
       var r = state.routines && state.routines.routines.filter(function (x) { return x.name === p.routine; })[0];
       if (d.iso === today && !isDone(d) && r) {
-        out += '</div><button class="routine today" data-action="start" data-name="' + esc(r.name) + '"><div class="grow"><div class="name">Start ' + esc(r.name) +
+        out += (p.fuel ? '<div class="day-fuel">' + esc(p.fuel) + '</div>' : '') + '</div><button class="routine today" data-action="start" data-name="' + esc(r.name) + '"><div class="grow"><div class="name">Start ' + esc(r.name) +
           '</div><div class="meta">' + r.exercises.length + ' exercises</div></div><div class="go">\u203a</div></button>';
         return out;
       }
       out += '<div class="day-title">' + esc(p.routine) + ' lift</div>' +
-        (r ? '<div class="day-sub">' + esc(r.exercises.map(function (e) { return e.name.replace(/ \(.*\)/, ''); }).join(' \u00b7 ')) + '</div>' : '');
+        (r ? '<div class="day-sub">' + esc(r.exercises.map(function (e) { return e.name.replace(/ \(.*\)/, ''); }).join(' \u00b7 ')) + '</div>' : '') +
+        (p.fuel ? '<div class="day-fuel">' + esc(p.fuel) + '</div>' : '');
     } else if (!p.distance_mi) {
       out += d.done.length ? '' : '<div class="day-title">Run day</div><div class="day-sub">' + (d.iso < today ? 'Nothing logged.' : 'No suggestion for this day yet.') + '</div>';
     } else {
@@ -486,6 +602,7 @@
         out += '<div class="day-sub">Faster parts: ' + esc(p.workout_pace.pace_text) + ' /mi \u00b7 ' + esc(p.workout_pace.speed_text) + ' mph</div>';
       }
       if (p.why) out += '<div class="day-why">' + esc(p.why) + '</div>';
+      if (p.fuel) out += '<div class="day-fuel">' + esc(p.fuel) + '</div>';
       if (state.suggestions && state.suggestions.safety_note) out += '<div class="day-why">' + esc(state.suggestions.safety_note) + '</div>';
     }
     return out + '</div>';
@@ -511,10 +628,11 @@
           '…' + (last ? ' · last ' + prettyDate(last) : '') + '</div></div><div class="go">›</div></button>';
       });
     }
-    var pending = state.outbox.length;
-    out += '<div class="status"><span class="dot' + (pending || state.message ? ' warn' : '') + '"></span>' +
+    var pending = state.outbox.length, pendingChecks = state.checkOut.length;
+    out += '<div class="status"><span class="dot' + (pending || pendingChecks || state.message ? ' warn' : '') + '"></span>' +
       (state.syncing ? 'Syncing with GitHub…' :
         pending ? pending + ' workout' + (pending > 1 ? 's' : '') + ' waiting to upload' :
+          pendingChecks ? 'Body check waiting to upload' :
           state.lastSync ? 'Synced ' + prettyDate(localIso(new Date(state.lastSync))) + ' ' + localIso(new Date(state.lastSync)).slice(11) : 'Not synced yet') +
       (state.message ? '<div class="small muted" style="margin-top:6px">' + esc(state.message) + '</div>' : '') + '</div>' +
       '<div class="row-buttons"><button data-action="refresh">Sync now</button></div></div>';
@@ -587,7 +705,7 @@
     else html = renderHome();
     app.innerHTML = html;
     var pr = document.getElementById('progress-root');
-    if (pr) window.LionProgress.render(pr, state.summary, state.runs, state.paddles, state.model, state.modelFit, state.suggestions, state.forecast);
+    if (pr) window.LionProgress.render(pr, state.summary, state.runs, state.paddles, state.model, state.modelFit, state.suggestions, state.forecast, state.body, state.wellness, state.checks);
   }
 
   /* ---------- events ---------- */
@@ -610,6 +728,33 @@
     } else if (action === 'week') {
       state.weekOffset = Math.max(-8, Math.min(1, state.weekOffset + (+el.getAttribute('data-d'))));
       state.selDay = null; render();
+    } else if (action === 'chk-good') {
+      saveCheck([]);
+    } else if (action === 'chk-edit') {
+      var cur = state.checks[dayIso(new Date())];
+      state.checkDraft = cur ? cur.areas.map(function (x) { return { area: x.area, level: x.level }; }) : [];
+      render();
+    } else if (action === 'chk-cancel') {
+      state.checkDraft = null; render();
+    } else if (action === 'chk-area') {
+      var a = el.getAttribute('data-a'), dr = state.checkDraft;
+      if (a === 'Other\u2026') {
+        a = (window.prompt('What\'s bothering you? (e.g. wrist, foot, stomach)') || '').trim().slice(0, 30);
+        if (!a) return;
+        a = a.charAt(0).toUpperCase() + a.slice(1);
+      }
+      var at = -1;
+      dr.forEach(function (x, i) { if (x.area.toLowerCase() === a.toLowerCase()) at = i; });
+      if (at >= 0 && el.getAttribute('data-a') !== 'Other\u2026') dr.splice(at, 1);
+      else if (at < 0) dr.push({ area: a, level: null });
+      render();
+    } else if (action === 'chk-level') {
+      var chkName = el.getAttribute('data-a');
+      state.checkDraft.forEach(function (x) { if (x.area === chkName) x.level = +el.getAttribute('data-l'); });
+      render();
+    } else if (action === 'chk-save') {
+      if (state.checkDraft.some(function (x) { return !x.level; })) { window.alert('Pick a number from 1 to 10 for each area.'); return; }
+      saveCheck(state.checkDraft);
     } else if (action === 'resume') {
       state.screen = 'workout'; render();
     } else if (action === 'tab-progress') {
